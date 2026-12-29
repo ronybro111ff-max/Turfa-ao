@@ -15,13 +15,21 @@ import com.example.research.ResearchSource
 import com.example.research.WeatherSnapshot
 import com.example.service.ArfinAccessibilityService
 import com.example.service.ArfinVoiceService
+import com.example.voice.PcmCaptureResult
+import com.example.voice.SpeakerModel
+import com.example.voice.SpeakerVerificationResult
+import com.example.voice.SpeakerVerificationStatus
 import com.example.voice.VoiceState
+import com.example.firebase.ArfinCloudRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 private const val TAG = "ArfinMainViewModel"
 
@@ -112,6 +120,32 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         .map { list -> list.firstOrNull { it.isActive } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    val voiceProfiles: StateFlow<List<VoiceProfileEntity>> = repository.voiceProfiles
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val speakerSamples: StateFlow<List<SpeakerSampleEntity>> = repository.speakerSamples
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val lastSpeakerVerification: StateFlow<SpeakerVerificationResult?> = voiceManager.lastSpeakerVerification
+
+    private val _isSpeakerRecording = MutableStateFlow(false)
+    val isSpeakerRecording: StateFlow<Boolean> = _isSpeakerRecording.asStateFlow()
+
+    private val _speakerBusy = MutableStateFlow(false)
+    val speakerBusy: StateFlow<Boolean> = _speakerBusy.asStateFlow()
+
+    private val _speakerRmsLevel = MutableStateFlow(0f)
+    val speakerRmsLevel: StateFlow<Float> = _speakerRmsLevel.asStateFlow()
+
+    private val _speakerStatusNotice = MutableStateFlow<String?>(null)
+    val speakerStatusNotice: StateFlow<String?> = _speakerStatusNotice.asStateFlow()
+
+    private val _cloudSpeakerSyncBusy = MutableStateFlow(false)
+    val cloudSpeakerSyncBusy: StateFlow<Boolean> = _cloudSpeakerSyncBusy.asStateFlow()
+
+    private var speakerRecordJob: Job? = null
+    private var liveSpeakerVerifyJob: Job? = null
+
     val voiceState: StateFlow<VoiceState> = voiceManager.voiceState
     val voiceRmsLevel: StateFlow<Float> = voiceManager.rmsLevel
     val partialTranscript: StateFlow<String> = voiceManager.partialTranscript
@@ -184,6 +218,21 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
     private val _weatherSnapshot = MutableStateFlow<WeatherSnapshot?>(null)
     val weatherSnapshot: StateFlow<WeatherSnapshot?> = _weatherSnapshot.asStateFlow()
 
+    private data class QueuedChatTurn(
+        val convId: Long?,
+        val cleanedPrompt: String,
+        val shouldSpeak: Boolean,
+        val voiceRmsDb: Float?,
+        val userMessageAlreadySaved: Boolean
+    )
+
+    private val pendingTurnQueue = ArrayDeque<QueuedChatTurn>()
+    private val _pendingTasks = MutableStateFlow<List<String>>(emptyList())
+    val pendingTasks: StateFlow<List<String>> = _pendingTasks.asStateFlow()
+
+    private val _activeTaskLabel = MutableStateFlow<String?>(null)
+    val activeTaskLabel: StateFlow<String?> = _activeTaskLabel.asStateFlow()
+
     private var chatJob: Job? = null
 
     init {
@@ -206,8 +255,22 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setAutoSpeakReplies(enabled: Boolean) {
         viewModelScope.launch {
-            settingsStore.updateSettings { it.copy(autoSpeakReplies = enabled) }
+            settingsStore.updateSettings {
+                if (enabled) it.copy(autoSpeakReplies = true, voiceOutputEnabled = true)
+                else it.copy(autoSpeakReplies = false)
+            }
         }
+    }
+
+    fun clearPendingTasks() {
+        synchronized(pendingTurnQueue) {
+            pendingTurnQueue.clear()
+            _pendingTasks.value = emptyList()
+        }
+        _activeTaskLabel.value = null
+        chatJob?.cancel()
+        chatJob = null
+        _chatUiState.value = ChatUiState.Idle
     }
 
     fun setAutoListening(enabled: Boolean) {
@@ -238,6 +301,9 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             },
             onError = { err ->
                 _voiceBannerMessage.value = err
+            },
+            onWavCaptured = { wavBytes ->
+                verifyCapturedUtteranceAsync(wavBytes)
             }
         )
     }
@@ -277,7 +343,7 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         if (prompt.isBlank()) return
 
         val curSettings = settings.value
-        val shouldSpeak = speakReply ?: curSettings.autoSpeakReplies
+        val shouldSpeak = (speakReply ?: curSettings.autoSpeakReplies) && curSettings.voiceOutputEnabled
         if (voiceManager.matchesSleepCommand(prompt, curSettings.sleepCommand)) {
             voiceManager.setSleeping()
             _voiceBannerMessage.value = "TURFA স্লিপ মোডে গেছে। জাগাতে \"${curSettings.wakeWord}\" বলো বা Orb-এ ট্যাপ করো।"
@@ -290,209 +356,315 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
                 .ifBlank { "হ্যালো ${curSettings.assistantName}, আমি শুনছি।" }
         } else prompt
 
-        chatJob?.cancel()
-        chatJob = viewModelScope.launch {
-            try {
-                // Check Voice-Triggered Macros first
-                val matchedMacro = repository.getAllMacrosOnce().firstOrNull { macro ->
-                    macro.isEnabled && macro.voiceTrigger.isNotBlank() &&
-                        (cleanedPrompt.equals(macro.voiceTrigger, ignoreCase = true) ||
-                            cleanedPrompt.contains(macro.name, ignoreCase = true) && cleanedPrompt.contains("start", ignoreCase = true))
-                }
-                if (matchedMacro != null) {
-                    handleVoiceTriggeredMacro(matchedMacro, shouldSpeak)
-                    return@launch
-                }
-
-                // Check single, two-step, or multi-step screen/device commands (zero security confirmation)
-                if (tryHandleQuickDeviceCommand(cleanedPrompt, shouldSpeak)) {
-                    return@launch
-                }
-
-                // Real-time Emotion / Feeling Update (Maya style: gets angry/hurt if provoked, happy/loving if praised or pacified)
-                runtime.markUserInteraction()
-                val nextEmotion = ArfinEmotionEngine.evaluateUserMessage(
-                    userMessage = cleanedPrompt,
-                    currentMood = curSettings.emotionMood,
-                    currentScore = curSettings.emotionScore
-                )
-                if (curSettings.autoFeelingServiceEnabled) {
-                    settingsStore.updateSettings {
-                        it.copy(
-                            emotionMood = nextEmotion.mood,
-                            emotionScore = nextEmotion.score,
-                            emotionReason = nextEmotion.reason
-                        )
-                    }
-                }
-                val emotionalSettings = curSettings.copy(
-                    emotionMood = nextEmotion.mood,
-                    emotionScore = nextEmotion.score,
-                    emotionReason = nextEmotion.reason
-                )
-
+        if (chatJob?.isActive == true) {
+            // Do NOT cancel the in-flight task/command — persist the new prompt immediately and queue it FIFO
+            // so delayed replies and device actions ALWAYS complete!
+            viewModelScope.launch {
                 val convId = _activeConversationId.value ?: repository.createConversation(
                     title = cleanedPrompt.take(36),
-                    model = emotionalSettings.selectedModel,
-                    personality = emotionalSettings.emotionMood
+                    model = curSettings.selectedModel,
+                    personality = curSettings.emotionMood
                 ).also { _activeConversationId.value = it }
-
-                val priorMessages = repository.getMessagesOnce(convId)
                 repository.addMessage(convId, "user", cleanedPrompt)
-                _chatUiState.value = ChatUiState.Loading
+                val queued = QueuedChatTurn(
+                    convId = convId,
+                    cleanedPrompt = cleanedPrompt,
+                    shouldSpeak = shouldSpeak,
+                    voiceRmsDb = voiceRmsDb,
+                    userMessageAlreadySaved = true
+                )
+                val queueSize = synchronized(pendingTurnQueue) {
+                    pendingTurnQueue.addLast(queued)
+                    _pendingTasks.value = pendingTurnQueue.map { it.cleanedPrompt }
+                    pendingTurnQueue.size
+                }
+                _voiceBannerMessage.value = "আগের কাজটা শেষ করেই পরের কাজটা করবো ($queueSize টি অপেক্ষায় আছে)..."
+                if (chatJob?.isActive != true) {
+                    startQueuedTurnWorker()
+                }
+            }
+            return
+        }
 
-                // Optional Web Search augmentation when enabled & query seems live-info oriented
-                var liveSearchContext = ""
-                var citations = ""
-                if (emotionalSettings.webSearchInChat && shouldAugmentWithWebSearch(cleanedPrompt)) {
-                    val fetch = if (shouldSpeak) {
-                        kotlinx.coroutines.withTimeoutOrNull(1_800L) {
-                            researchEngine.searchMultiSource(cleanedPrompt, deepMode = false)
-                        }
+        val initialTurn = QueuedChatTurn(
+            convId = _activeConversationId.value,
+            cleanedPrompt = cleanedPrompt,
+            shouldSpeak = shouldSpeak,
+            voiceRmsDb = voiceRmsDb,
+            userMessageAlreadySaved = false
+        )
+        synchronized(pendingTurnQueue) {
+            pendingTurnQueue.addLast(initialTurn)
+            _pendingTasks.value = pendingTurnQueue.map { it.cleanedPrompt }
+        }
+        startQueuedTurnWorker()
+    }
+
+    private fun startQueuedTurnWorker() {
+        if (chatJob?.isActive == true) return
+        chatJob = viewModelScope.launch {
+            while (true) {
+                val nextTurn = synchronized(pendingTurnQueue) {
+                    if (pendingTurnQueue.isEmpty()) {
+                        _pendingTasks.value = emptyList()
+                        null
                     } else {
+                        val item = pendingTurnQueue.removeFirst()
+                        _pendingTasks.value = pendingTurnQueue.map { it.cleanedPrompt }
+                        item
+                    }
+                } ?: break
+
+                _activeTaskLabel.value = nextTurn.cleanedPrompt.take(42)
+                try {
+                    processSingleChatTurn(nextTurn)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val formatted = formatAiErrorMessage(e)
+                    Log.e(TAG, "Queued turn failed: $formatted", e)
+                    repository.logError("QueuedTurnError", formatted)
+                    _chatUiState.value = ChatUiState.Error(formatted)
+                }
+            }
+            _activeTaskLabel.value = null
+        }
+    }
+
+    private suspend fun processSingleChatTurn(turn: QueuedChatTurn) {
+        val cleanedPrompt = turn.cleanedPrompt
+        val shouldSpeak = turn.shouldSpeak
+        val voiceRmsDb = turn.voiceRmsDb
+        val curSettings = settings.value
+        var pipelineStarted = false
+        try {
+            // If a live voice verification job just started from the current utterance, wait briefly for it
+            if (voiceRmsDb != null && liveSpeakerVerifyJob?.isActive == true) {
+                kotlinx.coroutines.withTimeoutOrNull(450L) {
+                    liveSpeakerVerifyJob?.join()
+                }
+            }
+            val liveVerification = if (voiceRmsDb != null) lastSpeakerVerification.value else null
+
+            // Check Voice-Triggered Macros first
+            val matchedMacro = repository.getAllMacrosOnce().firstOrNull { macro ->
+                macro.isEnabled && macro.voiceTrigger.isNotBlank() &&
+                    (cleanedPrompt.equals(macro.voiceTrigger, ignoreCase = true) ||
+                        cleanedPrompt.contains(macro.name, ignoreCase = true) && cleanedPrompt.contains("start", ignoreCase = true))
+            }
+            if (matchedMacro != null) {
+                handleVoiceTriggeredMacro(matchedMacro, shouldSpeak)
+                return
+            }
+
+            // Check single, two-step, or multi-step screen/device commands (guarding against unknown voice when enabled)
+            if (tryHandleQuickDeviceCommand(cleanedPrompt, shouldSpeak, liveVerification)) {
+                return
+            }
+
+            // Real-time Emotion / Feeling Update (Maya style)
+            runtime.markUserInteraction()
+            val nextEmotion = ArfinEmotionEngine.evaluateUserMessage(
+                userMessage = cleanedPrompt,
+                currentMood = curSettings.emotionMood,
+                currentScore = curSettings.emotionScore
+            )
+            if (curSettings.autoFeelingServiceEnabled) {
+                settingsStore.updateSettings {
+                    it.copy(
+                        emotionMood = nextEmotion.mood,
+                        emotionScore = nextEmotion.score,
+                        emotionReason = nextEmotion.reason
+                    )
+                }
+            }
+            val emotionalSettings = curSettings.copy(
+                emotionMood = nextEmotion.mood,
+                emotionScore = nextEmotion.score,
+                emotionReason = nextEmotion.reason
+            )
+
+            val convId = turn.convId ?: _activeConversationId.value ?: repository.createConversation(
+                title = cleanedPrompt.take(36),
+                model = emotionalSettings.selectedModel,
+                personality = emotionalSettings.emotionMood
+            ).also { _activeConversationId.value = it }
+
+            val priorMessages = repository.getMessagesOnce(convId)
+            if (!turn.userMessageAlreadySaved) {
+                repository.addMessage(convId, "user", cleanedPrompt)
+            }
+            _chatUiState.value = ChatUiState.Loading
+
+            // Optional Web Search augmentation when enabled & query seems live-info oriented
+            var liveSearchContext = ""
+            var citations = ""
+            if (emotionalSettings.webSearchInChat && shouldAugmentWithWebSearch(cleanedPrompt)) {
+                val fetch = if (shouldSpeak) {
+                    kotlinx.coroutines.withTimeoutOrNull(1_800L) {
                         researchEngine.searchMultiSource(cleanedPrompt, deepMode = false)
                     }
-                    if (fetch != null && (fetch.weatherSummary != null || fetch.sources.isNotEmpty())) {
-                        val sb = StringBuilder("Live Web Search Context (verified retrieved snippets):\n")
-                        fetch.weatherSummary?.let { sb.appendLine(it) }
-                        fetch.sources.take(3).forEach { src ->
-                            sb.appendLine("- [${src.provider}] ${src.title} (${src.url}): ${src.snippet}")
-                        }
-                        liveSearchContext = sb.toString()
-                        citations = fetch.sources.take(3).joinToString("\n") { "${it.title} • ${it.url}" }
-                    }
+                } else {
+                    researchEngine.searchMultiSource(cleanedPrompt, deepMode = false)
                 }
-
-                val memories = if (emotionalSettings.longTermMemoryEnabled) repository.getTopMemories(15) else emptyList()
-                val customGeminiKey = credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)
-                val activeApiSlot = apiSlotManager.getSlot(emotionalSettings.activeApiSlotId)?.takeIf { it.isConfigured() }
-                val botFileCtx = botFileManager.getActiveKnowledgeContext()
-                val combinedContext = listOf(liveSearchContext, botFileCtx).filter { it.isNotBlank() }.joinToString("\n\n")
-                val finalReply = StringBuilder()
-
-                // Gemini Live-style pipelined speech: start speaking sentence #1 while later sentences are still streaming!
-                val cartesiaKey = com.example.voice.resolveCartesiaApiKey(
-                    credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY)
-                )
-                val elevenLabsKey = com.example.voice.resolveElevenLabsApiKey(
-                    credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY)
-                )
-                val normalizedEng = com.example.data.local.normalizeVoiceEngine(emotionalSettings.voiceEngine)
-                val activeClone = activeClonedVoice.value
-                val useExternalVoice = (emotionalSettings.clonedVoiceEnabled && activeClone != null && activeClone.remoteVoiceId.isNotBlank()) ||
-                    normalizedEng == "Maya-1 Voice" ||
-                    (normalizedEng == "Cartesia" && cartesiaKey.isNotBlank()) ||
-                    (normalizedEng == "ElevenLabs" && elevenLabsKey.isNotBlank())
-                val usePipelinedGeminiSpeech = shouldSpeak && settings.value.voiceOutputEnabled && !useExternalVoice
-                val sentenceStreamer = if (usePipelinedGeminiSpeech) com.example.voice.VoiceSentenceStreamer() else null
-                var pipelineStarted = false
-
-                fun ensurePipelineStarted() {
-                    if (!pipelineStarted && usePipelinedGeminiSpeech) {
-                        pipelineStarted = true
-                        voiceManager.beginStreamedReply(
-                            settings = emotionalSettings,
-                            activeClonedVoice = activeClone,
-                            customGeminiApiKey = customGeminiKey,
-                            onDone = {
-                                if (settings.value.continuousConversation && settings.value.autoListening) {
-                                    ensureHandsFreeActive()
-                                }
-                            }
-                        )
+                if (fetch != null && (fetch.weatherSummary != null || fetch.sources.isNotEmpty())) {
+                    val sb = StringBuilder("Live Web Search Context (verified retrieved snippets):\n")
+                    fetch.weatherSummary?.let { sb.appendLine(it) }
+                    fetch.sources.take(3).forEach { src ->
+                        sb.appendLine("- [${src.provider}] ${src.title} (${src.url}): ${src.snippet}")
                     }
+                    liveSearchContext = sb.toString()
+                    citations = fetch.sources.take(3).joinToString("\n") { "${it.title} • ${it.url}" }
                 }
+            }
 
-                aiEngine.streamChat(
-                    userMessage = cleanedPrompt,
-                    history = priorMessages,
-                    settings = emotionalSettings,
-                    memories = memories,
-                    extraContext = combinedContext,
-                    customApiKey = customGeminiKey,
-                    activeApiSlot = activeApiSlot,
-                    voiceFastMode = shouldSpeak
-                ).collect { accumulated ->
-                    finalReply.clear()
-                    finalReply.append(accumulated)
-                    _chatUiState.value = ChatUiState.Streaming(accumulated)
-                    if (sentenceStreamer != null) {
-                        val readySentences = sentenceStreamer.extractReadySentences(accumulated)
-                        if (readySentences.isNotEmpty()) {
-                            ensurePipelineStarted()
-                            readySentences.forEach { voiceManager.enqueueStreamedSentence(it) }
-                        }
-                    }
-                }
+            val memories = if (emotionalSettings.longTermMemoryEnabled) repository.getTopMemories(15) else emptyList()
+            val customGeminiKey = credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)
+            val activeApiSlot = apiSlotManager.getSlot(emotionalSettings.activeApiSlotId)?.takeIf { it.isConfigured() }
+            val botFileCtx = botFileManager.getActiveKnowledgeContext()
+            val combinedContext = listOf(liveSearchContext, botFileCtx).filter { it.isNotBlank() }.joinToString("\n\n")
+            val finalReply = StringBuilder()
 
-                val fullText = finalReply.toString()
-                if (fullText.isNotBlank()) {
-                    repository.addMessage(
-                        conversationId = convId,
-                        role = "assistant",
-                        content = fullText,
-                        modelName = activeApiSlot?.effectiveLabel() ?: curSettings.selectedModel,
-                        citations = citations
-                    )
-                    _chatUiState.value = ChatUiState.Idle
+            // Instant pipelined voice: start speaking first opening phrase immediately while later text streams!
+            val cartesiaKey = com.example.voice.resolveCartesiaApiKey(
+                credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY)
+            )
+            val elevenLabsKey = com.example.voice.resolveElevenLabsApiKey(
+                credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY)
+            )
+            val elevenLabsBackupKey = credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY).trim()
+            val maya1Key = credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY)
+            voiceManager.updateVoiceApiKeys(
+                elevenLabsApiKey = elevenLabsKey,
+                elevenLabsBackupApiKey = elevenLabsBackupKey,
+                cartesiaApiKey = cartesiaKey,
+                maya1ApiKey = maya1Key,
+                customGeminiApiKey = customGeminiKey
+            )
+            val normalizedEng = com.example.data.local.normalizeVoiceEngine(emotionalSettings.voiceEngine)
+            val activeClone = activeClonedVoice.value
+            val useExternalVoice = (emotionalSettings.clonedVoiceEnabled && activeClone != null && activeClone.remoteVoiceId.isNotBlank()) ||
+                (normalizedEng == "Maya-1 Voice" && emotionalSettings.maya1BackendUrl.isNotBlank()) ||
+                (normalizedEng == "Cartesia" && cartesiaKey.isNotBlank()) ||
+                (normalizedEng == "ElevenLabs" && (elevenLabsKey.isNotBlank() || elevenLabsBackupKey.isNotBlank()))
+            val usePipelinedGeminiSpeech = shouldSpeak && settings.value.voiceOutputEnabled && !useExternalVoice
+            val sentenceStreamer = if (usePipelinedGeminiSpeech) com.example.voice.VoiceSentenceStreamer() else null
+            val hasMoreQueuedTurns = synchronized(pendingTurnQueue) { pendingTurnQueue.isNotEmpty() }
 
-                    if (curSettings.longTermMemoryEnabled && curSettings.autoExtractFacts) {
-                        launch {
-                            runCatching {
-                                aiEngine.extractMemoryFactIfPresent(cleanedPrompt, curSettings)?.let { (cat, title, content) ->
-                                    repository.saveMemory(
-                                        MemoryFactEntity(category = cat, title = title, content = content, source = "Auto-Memory")
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (sentenceStreamer != null && shouldSpeak && settings.value.voiceOutputEnabled) {
-                        val tail = sentenceStreamer.flushRemaining(fullText)
-                        if (tail != null) {
-                            ensurePipelineStarted()
-                            voiceManager.enqueueStreamedSentence(tail)
-                        }
-                        if (pipelineStarted) {
-                            voiceManager.finishStreamedReply()
-                        } else {
-                            speakText(fullText) {
-                                if (settings.value.continuousConversation && settings.value.autoListening) {
-                                    ensureHandsFreeActive()
-                                }
-                            }
-                        }
-                    } else if (shouldSpeak && settings.value.voiceOutputEnabled) {
-                        speakText(fullText) {
-                            if (settings.value.continuousConversation && settings.value.autoListening) {
+            fun ensurePipelineStarted() {
+                if (!pipelineStarted && usePipelinedGeminiSpeech) {
+                    pipelineStarted = true
+                    voiceManager.beginStreamedReply(
+                        settings = emotionalSettings,
+                        activeClonedVoice = activeClone,
+                        customGeminiApiKey = customGeminiKey,
+                        interruptCurrent = !turn.userMessageAlreadySaved && !voiceManager.isActivelySpeakingOrQueued(),
+                        onDone = {
+                            val stillQueued = synchronized(pendingTurnQueue) { pendingTurnQueue.isNotEmpty() }
+                            if (!stillQueued && settings.value.continuousConversation && settings.value.autoListening) {
                                 ensureHandsFreeActive()
                             }
                         }
-                    } else if (settings.value.autoListening) {
-                        voiceManager.scheduleHandsFreeRearm(260L)
-                    }
-                } else {
-                    if (pipelineStarted) voiceManager.stopSpeaking()
-                    _chatUiState.value = ChatUiState.Error("TURFA received an empty response.")
-                    if (settings.value.autoListening) voiceManager.scheduleHandsFreeRearm(700L)
+                    )
                 }
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Chat timed out", e)
-                voiceManager.stopSpeaking()
-                repository.logError("ChatTimeout", e.message ?: "Timed out")
-                _chatUiState.value = ChatUiState.Error("Response timed out. Please retry.")
-                if (settings.value.autoListening) voiceManager.scheduleHandsFreeRearm(800L)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                voiceManager.stopSpeaking()
-                val formatted = formatAiErrorMessage(e)
-                Log.e(TAG, "Chat failed: $formatted", e)
-                repository.logError("ChatError", formatted)
-                _chatUiState.value = ChatUiState.Error(formatted)
-                if (settings.value.autoListening) voiceManager.scheduleHandsFreeRearm(800L)
             }
+
+            val speakerContext = if (emotionalSettings.voiceRecognitionEnabled) {
+                (liveVerification ?: lastSpeakerVerification.value)?.toAiContextNote().orEmpty()
+            } else {
+                ""
+            }
+
+            aiEngine.streamChat(
+                userMessage = cleanedPrompt,
+                history = priorMessages,
+                settings = emotionalSettings,
+                memories = memories,
+                extraContext = combinedContext,
+                customApiKey = customGeminiKey,
+                activeApiSlot = activeApiSlot,
+                voiceFastMode = shouldSpeak,
+                speakerContext = speakerContext
+            ).collect { accumulated ->
+                finalReply.clear()
+                finalReply.append(accumulated)
+                _chatUiState.value = ChatUiState.Streaming(accumulated)
+                if (sentenceStreamer != null) {
+                    val readySentences = sentenceStreamer.extractReadySentences(accumulated)
+                    if (readySentences.isNotEmpty()) {
+                        ensurePipelineStarted()
+                        readySentences.forEach { voiceManager.enqueueStreamedSentence(it) }
+                    }
+                }
+            }
+
+            val fullText = finalReply.toString()
+            if (fullText.isNotBlank()) {
+                repository.addMessage(
+                    conversationId = convId,
+                    role = "assistant",
+                    content = fullText,
+                    modelName = activeApiSlot?.effectiveLabel() ?: curSettings.selectedModel,
+                    citations = citations
+                )
+                _chatUiState.value = ChatUiState.Idle
+
+                if (curSettings.longTermMemoryEnabled && curSettings.autoExtractFacts) {
+                    viewModelScope.launch {
+                        runCatching {
+                            aiEngine.extractMemoryFactIfPresent(cleanedPrompt, curSettings)?.let { (cat, title, content) ->
+                                repository.saveMemory(
+                                    MemoryFactEntity(category = cat, title = title, content = content, source = "Auto-Memory")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (sentenceStreamer != null && shouldSpeak && settings.value.voiceOutputEnabled) {
+                    val tail = sentenceStreamer.flushRemaining(fullText)
+                    if (tail != null) {
+                        ensurePipelineStarted()
+                        voiceManager.enqueueStreamedSentence(tail)
+                    }
+                    if (pipelineStarted) {
+                        voiceManager.finishStreamedReply()
+                    } else {
+                        speakText(fullText) {
+                            if (!hasMoreQueuedTurns && settings.value.continuousConversation && settings.value.autoListening) {
+                                ensureHandsFreeActive()
+                            }
+                        }
+                    }
+                } else if (shouldSpeak && settings.value.voiceOutputEnabled) {
+                    speakText(fullText) {
+                        if (!hasMoreQueuedTurns && settings.value.continuousConversation && settings.value.autoListening) {
+                            ensureHandsFreeActive()
+                        }
+                    }
+                } else if (!hasMoreQueuedTurns && settings.value.autoListening) {
+                    voiceManager.scheduleHandsFreeRearm(260L)
+                }
+            } else {
+                if (pipelineStarted) voiceManager.finishStreamedReply()
+                _chatUiState.value = ChatUiState.Error("TURFA received an empty response.")
+                if (!hasMoreQueuedTurns && settings.value.autoListening) voiceManager.scheduleHandsFreeRearm(700L)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Chat timed out", e)
+            if (pipelineStarted) voiceManager.finishStreamedReply()
+            repository.logError("ChatTimeout", e.message ?: "Timed out")
+            _chatUiState.value = ChatUiState.Error("Response timed out. Please retry.")
+            if (settings.value.autoListening) voiceManager.scheduleHandsFreeRearm(800L)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (pipelineStarted) voiceManager.finishStreamedReply()
+            val formatted = formatAiErrorMessage(e)
+            Log.e(TAG, "Chat failed: $formatted", e)
+            repository.logError("ChatError", formatted)
+            _chatUiState.value = ChatUiState.Error(formatted)
+            if (settings.value.autoListening) voiceManager.scheduleHandsFreeRearm(800L)
         }
     }
 
@@ -516,11 +688,25 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
 
     private suspend fun tryHandleQuickDeviceCommand(
         prompt: String,
-        speakReply: Boolean
+        speakReply: Boolean,
+        verification: SpeakerVerificationResult? = null
     ): Boolean {
+        val cur = settings.value
+        val activeVer = verification ?: lastSpeakerVerification.value
+        if (cur.voiceRecognitionEnabled &&
+            cur.blockUnknownVoiceActions &&
+            activeVer != null &&
+            activeVer.status == SpeakerVerificationStatus.UNKNOWN_SPEAKER &&
+            looksLikeDeviceActionCommand(prompt)
+        ) {
+            val warn = "⚠ অপরিচিত কণ্ঠ শনাক্ত হয়েছে (${activeVer.confidencePercent}% মিল)। নিরাপত্তার জন্য ফোনের কমান্ডটি ব্লক করা হলো — মালিকের কণ্ঠ দিয়ে আবার বলো।"
+            _voiceBannerMessage.value = warn
+            recordCommandTurn(prompt, warn, speakReply)
+            return true
+        }
         val (handled, reply) = screenActionEngine.tryExecuteCommand(
             rawCommand = prompt,
-            settings = settings.value,
+            settings = cur,
             forceCheckPlanner = false,
             onStepProgress = { stepMsg ->
                 _voiceBannerMessage.value = stepMsg
@@ -530,6 +716,16 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         val finalMsg = reply.ifBlank { "কাজটা করে দিয়েছি।" }
         recordCommandTurn(prompt, finalMsg, speakReply)
         return true
+    }
+
+    private fun looksLikeDeviceActionCommand(prompt: String): Boolean {
+        val lower = prompt.lowercase()
+        return listOf(
+            "open ", "launch ", "call ", "dial ", "sms", "message ", "whatsapp",
+            "torch", "flashlight", "wifi", "bluetooth", "volume", "brightness",
+            "alarm", "timer", "settings", "youtube", "খোল", "কল", "মেসেজ",
+            "লাইট", "টর্চ", "অ্যালার্ম", "টাইমার", "সাউন্ড", "ভলিউম"
+        ).any { it in lower }
     }
 
     private suspend fun recordCommandTurn(userPrompt: String, assistantReply: String, speakReply: Boolean) {
@@ -572,6 +768,9 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             },
             onError = { err ->
                 _voiceBannerMessage.value = err
+            },
+            onWavCaptured = { wavBytes ->
+                verifyCapturedUtteranceAsync(wavBytes)
             }
         )
     }
@@ -617,8 +816,50 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    @Volatile private var cachedVoiceSettingsOverride: com.example.data.local.ArfinSettings? = null
+
+    fun hasAnySavedApiKey(): Boolean {
+        val keys = listOf(
+            credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY),
+            credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY),
+            credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY),
+            credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY),
+            credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY),
+            settings.value.maya1BackendUrl
+        )
+        return keys.any { it.isNotBlank() }
+    }
+
+    fun getSavedApiKeySlots(count: Int = 5): List<String> {
+        val saved = listOf(
+            credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY),
+            credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY),
+            credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY),
+            credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY),
+            settings.value.maya1BackendUrl.ifBlank {
+                credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY)
+            }
+        ).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        return List(count) { idx -> saved.getOrElse(idx) { "" } }
+    }
+
+    fun saveAutoDetectedApiKeys(rawInputs: List<String>): com.example.core.RoutedApiKeys {
+        val routed = com.example.core.SmartApiKeyRouter.routeApiKeys(rawInputs)
+        if (routed.hasAnyConfigured) {
+            saveOnboardingApiKeys(
+                geminiKey = routed.geminiKey,
+                elevenLabsKey = routed.elevenLabsPrimaryKey,
+                cartesiaKey = routed.cartesiaKey,
+                elevenLabsBackupKey = routed.elevenLabsBackupKey,
+                maya1Url = routed.maya1Url,
+                maya1Key = routed.maya1BearerToken
+            )
+        }
+        return routed
+    }
+
     fun speakText(text: String, onDone: (() -> Unit)? = null) {
-        val cur = settings.value
+        val cur = cachedVoiceSettingsOverride ?: settings.value
         val activeClone = activeClonedVoice.value
         val cartesiaKey = com.example.voice.resolveCartesiaApiKey(
             credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY)
@@ -626,6 +867,7 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         val elevenLabsKey = com.example.voice.resolveElevenLabsApiKey(
             credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY)
         )
+        val elevenLabsBackupKey = credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY).trim()
         val customGeminiKey = credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)
         val maya1Key = credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY)
         voiceManager.speak(
@@ -633,11 +875,74 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             settings = cur,
             activeClonedVoice = activeClone,
             elevenLabsApiKey = elevenLabsKey,
+            elevenLabsBackupApiKey = elevenLabsBackupKey,
             customGeminiApiKey = customGeminiKey,
             maya1ApiKey = maya1Key,
             cartesiaApiKey = cartesiaKey,
             onDone = onDone
         )
+    }
+
+    fun saveOnboardingApiKeys(
+        geminiKey: String,
+        elevenLabsKey: String,
+        cartesiaKey: String,
+        elevenLabsBackupKey: String,
+        maya1Url: String,
+        maya1Key: String
+    ) {
+        val g = geminiKey.trim()
+        val el1 = elevenLabsKey.trim()
+        val car = cartesiaKey.trim()
+        val el2 = elevenLabsBackupKey.trim()
+        val mUrl = maya1Url.trim()
+        val mKey = maya1Key.trim()
+
+        if (g.isNotBlank()) credentialStore.putSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY, g)
+        if (el1.isNotBlank()) credentialStore.putSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY, el1)
+        if (car.isNotBlank()) credentialStore.putSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY, car)
+        if (el2.isNotBlank()) credentialStore.putSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY, el2)
+        if (mKey.isNotBlank()) credentialStore.putSecret(SecureCredentialStore.KEY_MAYA1_API_KEY, mKey)
+        if (mUrl.isNotBlank()) voiceManager.maya1Client.syncConfiguredState(mUrl)
+
+        voiceManager.resetProviderCooldowns()
+        voiceManager.updateVoiceApiKeys(
+            elevenLabsApiKey = el1.ifBlank { credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY) },
+            elevenLabsBackupApiKey = el2.ifBlank { credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY) },
+            cartesiaApiKey = car.ifBlank { credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY) },
+            maya1ApiKey = mKey.ifBlank { credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY) },
+            customGeminiApiKey = g.ifBlank { credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY) }
+        )
+
+        val preferredEngine = when {
+            el1.isNotBlank() || el2.isNotBlank() -> "ElevenLabs"
+            car.isNotBlank() -> "Cartesia"
+            mUrl.isNotBlank() -> "Maya-1 Voice"
+            else -> "Gemini Natural"
+        }
+
+        val immediateSettings = settings.value.copy(
+            voiceEngine = preferredEngine,
+            voiceOutputEnabled = true,
+            autoSpeakReplies = true,
+            clonedVoiceEnabled = false,
+            maya1BackendUrl = if (mUrl.isNotBlank()) mUrl else settings.value.maya1BackendUrl
+        )
+        cachedVoiceSettingsOverride = immediateSettings
+        voiceManager.applyVoiceSettings(immediateSettings)
+
+        viewModelScope.launch {
+            settingsStore.updateSettings { cur ->
+                cur.copy(
+                    voiceEngine = preferredEngine,
+                    voiceOutputEnabled = true,
+                    autoSpeakReplies = true,
+                    clonedVoiceEnabled = false,
+                    maya1BackendUrl = if (mUrl.isNotBlank()) mUrl else cur.maya1BackendUrl
+                )
+            }
+            cachedVoiceSettingsOverride = null
+        }
     }
 
     fun previewVoice() {
@@ -1443,8 +1748,458 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    // =========================================================================
+    // NUSU Feature #3: Real On-Device Speaker Recognition System
+    // (Voice Enrollment, SpeakerModel, Owner Recognition, Sample Management, Verification)
+    // =========================================================================
+
+    fun clearSpeakerStatusNotice() {
+        _speakerStatusNotice.value = null
+    }
+
+    private fun cloudSpeakerRepositoryOrNull(): ArfinCloudRepository? {
+        val auth = runCatching { com.google.firebase.auth.FirebaseAuth.getInstance() }.getOrNull() ?: return null
+        if (auth.currentUser == null) return null
+        return runCatching {
+            val db = com.google.firebase.firestore.FirebaseFirestore.getInstance(
+                getApplication<Application>().getString(com.example.R.string.firestore_database_id)
+            )
+            ArfinCloudRepository(db, auth)
+        }.getOrNull()
+    }
+
+    private fun verifyCapturedUtteranceAsync(wavBytes: ByteArray) {
+        val cur = settings.value
+        if (!cur.voiceRecognitionEnabled) return
+        liveSpeakerVerifyJob?.cancel()
+        liveSpeakerVerifyJob = viewModelScope.launch(Dispatchers.Default) {
+            val profiles = repository.getAuthorizedVoiceProfiles()
+            if (profiles.isEmpty()) {
+                voiceManager.updateLastSpeakerVerification(null)
+                return@launch
+            }
+            val result = SpeakerModel.verifyWav(
+                wavBytes = wavBytes,
+                profiles = profiles,
+                defaultThreshold = cur.speakerVerifyThreshold
+            )
+            voiceManager.updateLastSpeakerVerification(result)
+            if (result.matchedProfileId > 0L) {
+                repository.recordVoiceVerificationHit(result.matchedProfileId, result.similarity)
+            }
+            if (result.status != SpeakerVerificationStatus.INSUFFICIENT_AUDIO &&
+                result.status != SpeakerVerificationStatus.NO_PROFILE_ENROLLED
+            ) {
+                _speakerStatusNotice.value = result.messageBn
+            }
+        }
+    }
+
+    private fun saveSpeakerWavFile(wavBytes: ByteArray, label: String): File {
+        val dir = File(getApplication<Application>().filesDir, "speaker_samples").apply { mkdirs() }
+        val safe = label.lowercase().replace(Regex("[^a-z0-9]+"), "_").take(18).ifBlank { "voice" }
+        val out = File(dir, "${safe}_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.wav")
+        out.writeBytes(wavBytes)
+        return out
+    }
+
+    fun finishSpeakerRecording() {
+        voiceManager.finishSpeakerCapture()
+    }
+
+    fun cancelSpeakerRecording() {
+        voiceManager.cancelSpeakerCapture()
+        speakerRecordJob?.cancel()
+        speakerRecordJob = null
+        _isSpeakerRecording.value = false
+        _speakerRmsLevel.value = 0f
+    }
+
+    fun enrollSpeakerSampleFromMic(
+        profileId: Long?,
+        speakerName: String,
+        role: String,
+        phrase: String
+    ) {
+        if (_isSpeakerRecording.value || _speakerBusy.value) return
+        val cleanName = speakerName.trim().ifBlank { if (role == "OWNER") "Owner" else "Known Speaker" }
+        val cleanRole = if (role.equals("OWNER", ignoreCase = true)) "OWNER" else "KNOWN"
+        speakerRecordJob?.cancel()
+        speakerRecordJob = viewModelScope.launch {
+            _isSpeakerRecording.value = true
+            _speakerRmsLevel.value = 0f
+            _speakerStatusNotice.value = "রেকর্ড হচ্ছে... স্পষ্ট করে বলো: \"$phrase\""
+            try {
+                val capture = voiceManager.recordSpeakerWav(
+                    maxDurationMs = 5_500L,
+                    silenceWaitMs = 6_500L,
+                    endOfSpeechSilenceMs = 1_050L,
+                    onRmsNormalized = { _speakerRmsLevel.value = it },
+                    onSpeechStarted = { _speakerStatusNotice.value = "কণ্ঠ পাওয়া যাচ্ছে... শেষ হলে নিজে থেকেই থামবে" }
+                )
+                _isSpeakerRecording.value = false
+                _speakerRmsLevel.value = 0f
+                when (capture) {
+                    is PcmCaptureResult.Speech -> {
+                        saveAndEnrollSpeakerWav(
+                            wavBytes = capture.wavBytes,
+                            profileId = profileId,
+                            speakerName = cleanName,
+                            role = cleanRole,
+                            phrase = phrase
+                        )
+                    }
+                    PcmCaptureResult.Silence -> {
+                        _speakerStatusNotice.value = "কোনো স্পষ্ট কণ্ঠ শোনা যায়নি — মাইকের কাছে গিয়ে আরেকবার বলো।"
+                    }
+                    PcmCaptureResult.Cancelled -> {
+                        _speakerStatusNotice.value = "রেকর্ডিং বাতিল করা হয়েছে।"
+                    }
+                    is PcmCaptureResult.Failed -> {
+                        _speakerStatusNotice.value = capture.reason
+                    }
+                }
+            } catch (e: CancellationException) {
+                _isSpeakerRecording.value = false
+                _speakerRmsLevel.value = 0f
+                throw e
+            }
+        }
+    }
+
+    fun importSpeakerSampleFromUri(
+        uri: Uri,
+        profileId: Long?,
+        speakerName: String,
+        role: String,
+        phrase: String
+    ) {
+        val cleanName = speakerName.trim().ifBlank { if (role == "OWNER") "Owner" else "Known Speaker" }
+        val cleanRole = if (role.equals("OWNER", ignoreCase = true)) "OWNER" else "KNOWN"
+        viewModelScope.launch {
+            _speakerBusy.value = true
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                }
+                if (bytes == null || bytes.isEmpty()) {
+                    _speakerStatusNotice.value = "অডিও ফাইল পড়া যায়নি।"
+                    return@launch
+                }
+                if (!com.example.voice.isWavContainer(bytes)) {
+                    _speakerStatusNotice.value = "ইমপোর্টের জন্য PCM WAV (.wav) ফাইল ব্যবহার করো অথবা সরাসরি মাইকে রেকর্ড করো।"
+                    return@launch
+                }
+                saveAndEnrollSpeakerWav(
+                    wavBytes = bytes,
+                    profileId = profileId,
+                    speakerName = cleanName,
+                    role = cleanRole,
+                    phrase = phrase.ifBlank { "Imported WAV sample" }
+                )
+            } finally {
+                _speakerBusy.value = false
+            }
+        }
+    }
+
+    private suspend fun saveAndEnrollSpeakerWav(
+        wavBytes: ByteArray,
+        profileId: Long?,
+        speakerName: String,
+        role: String,
+        phrase: String
+    ) {
+        _speakerBusy.value = true
+        try {
+            val features = withContext(Dispatchers.Default) {
+                SpeakerModel.analyzeWavBytes(wavBytes)
+            }
+            if (features == null) {
+                _speakerStatusNotice.value = "অডিওতে পর্যাপ্ত স্পষ্ট কথা পাওয়া যায়নি (কমপক্ষে ০.৫ সেকেন্ড কথা বলো)।"
+                return
+            }
+            val savedFile = withContext(Dispatchers.IO) {
+                saveSpeakerWavFile(wavBytes, speakerName)
+            }
+            val embeddingCsv = SpeakerModel.encodeEmbedding(features.embedding)
+
+            val targetProfileId = if (profileId != null && repository.getVoiceProfileById(profileId) != null) {
+                profileId
+            } else {
+                val existingByName = repository.getAllVoiceProfilesOnce()
+                    .firstOrNull { it.name.equals(speakerName, ignoreCase = true) }
+                existingByName?.id ?: repository.insertVoiceProfile(
+                    VoiceProfileEntity(
+                        name = speakerName,
+                        enrollmentPhrase = phrase,
+                        pitchMeanHz = features.pitchMeanHz,
+                        energyDb = features.energyDb,
+                        role = role,
+                        embeddingCsv = embeddingCsv,
+                        sampleCount = 0,
+                        verifyThreshold = settings.value.speakerVerifyThreshold,
+                        isAuthorized = true
+                    )
+                )
+            }
+
+            repository.insertSpeakerSample(
+                SpeakerSampleEntity(
+                    profileId = targetProfileId,
+                    label = phrase,
+                    filePath = savedFile.absolutePath,
+                    durationSec = features.durationSec,
+                    pitchHz = features.pitchMeanHz,
+                    energyDb = features.energyDb,
+                    qualityScore = features.qualityScore,
+                    embeddingCsv = embeddingCsv
+                )
+            )
+            val updatedProfile = repository.rebuildSpeakerProfileModel(targetProfileId)
+            settingsStore.updateSettings { it.copy(voiceRecognitionEnabled = true) }
+
+            if (updatedProfile != null) {
+                runCatching {
+                    cloudSpeakerRepositoryOrNull()?.syncSpeakerProfileMetadata(
+                        profileId = updatedProfile.id,
+                        name = updatedProfile.name,
+                        role = updatedProfile.role,
+                        embeddingCsv = updatedProfile.embeddingCsv,
+                        sampleCount = updatedProfile.sampleCount,
+                        pitchMeanHz = updatedProfile.pitchMeanHz,
+                        energyDb = updatedProfile.energyDb,
+                        isAuthorized = updatedProfile.isAuthorized,
+                        verifyThreshold = updatedProfile.verifyThreshold
+                    )
+                }
+                val roleLabel = if (updatedProfile.role.equals("OWNER", ignoreCase = true)) "মালিক" else "পরিচিত"
+                _speakerStatusNotice.value = "✓ ${updatedProfile.name} ($roleLabel) নমুনা সংরক্ষিত! (মান: ${features.qualityScore}%, মোট নমুনা: ${updatedProfile.sampleCount})"
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Speaker enrollment failed", e)
+            _speakerStatusNotice.value = "নমুনা সংরক্ষণ ব্যর্থ হয়েছে: ${e.message ?: "অজানা ত্রুটি"}"
+        } finally {
+            _speakerBusy.value = false
+        }
+    }
+
+    fun verifySpeakerFromMic() {
+        if (_isSpeakerRecording.value || _speakerBusy.value) return
+        speakerRecordJob?.cancel()
+        speakerRecordJob = viewModelScope.launch {
+            _isSpeakerRecording.value = true
+            _speakerRmsLevel.value = 0f
+            _speakerStatusNotice.value = "যাচাই হচ্ছে... এখন ২ সেকেন্ড স্বাভাবিকভাবে কিছু বলো।"
+            try {
+                val capture = voiceManager.recordSpeakerWav(
+                    maxDurationMs = 4_500L,
+                    silenceWaitMs = 5_500L,
+                    endOfSpeechSilenceMs = 900L,
+                    onRmsNormalized = { _speakerRmsLevel.value = it },
+                    onSpeechStarted = { _speakerStatusNotice.value = "কণ্ঠ বিশ্লেষণের জন্য রেকর্ড হচ্ছে..." }
+                )
+                _isSpeakerRecording.value = false
+                _speakerRmsLevel.value = 0f
+                when (capture) {
+                    is PcmCaptureResult.Speech -> {
+                        _speakerBusy.value = true
+                        try {
+                            val profiles = repository.getAuthorizedVoiceProfiles()
+                            val result = withContext(Dispatchers.Default) {
+                                SpeakerModel.verifyWav(
+                                    wavBytes = capture.wavBytes,
+                                    profiles = profiles,
+                                    defaultThreshold = settings.value.speakerVerifyThreshold
+                                )
+                            }
+                            voiceManager.updateLastSpeakerVerification(result)
+                            if (result.matchedProfileId > 0L) {
+                                repository.recordVoiceVerificationHit(result.matchedProfileId, result.similarity)
+                            }
+                            _speakerStatusNotice.value = result.messageBn
+                        } finally {
+                            _speakerBusy.value = false
+                        }
+                    }
+                    PcmCaptureResult.Silence -> {
+                        _speakerStatusNotice.value = "কোনো শব্দ শোনা যায়নি — আবার চেষ্টা করো।"
+                    }
+                    PcmCaptureResult.Cancelled -> {
+                        _speakerStatusNotice.value = "যাচাই বাতিল করা হয়েছে।"
+                    }
+                    is PcmCaptureResult.Failed -> {
+                        _speakerStatusNotice.value = capture.reason
+                    }
+                }
+            } catch (e: CancellationException) {
+                _isSpeakerRecording.value = false
+                _speakerRmsLevel.value = 0f
+                throw e
+            }
+        }
+    }
+
+    fun playSpeakerSample(sample: SpeakerSampleEntity) {
+        val file = File(sample.filePath)
+        if (!file.exists()) {
+            _speakerStatusNotice.value = "এই নমুনার অডিও ফাইল ডিভাইসে পাওয়া যায়নি।"
+            return
+        }
+        voiceManager.playSampleFile(file)
+    }
+
+    fun deleteSpeakerSample(sampleId: Long) {
+        viewModelScope.launch {
+            val profileId = repository.deleteSpeakerSample(sampleId)
+            if (profileId != null) {
+                val updated = repository.getVoiceProfileById(profileId)
+                if (updated != null) {
+                    runCatching {
+                        cloudSpeakerRepositoryOrNull()?.syncSpeakerProfileMetadata(
+                            profileId = updated.id,
+                            name = updated.name,
+                            role = updated.role,
+                            embeddingCsv = updated.embeddingCsv,
+                            sampleCount = updated.sampleCount,
+                            pitchMeanHz = updated.pitchMeanHz,
+                            energyDb = updated.energyDb,
+                            isAuthorized = updated.isAuthorized,
+                            verifyThreshold = updated.verifyThreshold
+                        )
+                    }
+                }
+                _speakerStatusNotice.value = "নমুনা ডিলিট করে SpeakerModel পুনরায় আপডেট করা হয়েছে।"
+            }
+        }
+    }
+
+    fun deleteSpeakerProfile(profileId: Long) {
+        viewModelScope.launch {
+            repository.deleteVoiceProfile(profileId)
+            runCatching { cloudSpeakerRepositoryOrNull()?.deleteSpeakerProfileMetadata(profileId) }
+            if (lastSpeakerVerification.value?.matchedProfileId == profileId) {
+                voiceManager.updateLastSpeakerVerification(null)
+            }
+            _speakerStatusNotice.value = "স্পিকার প্রোফাইল ও এর সকল নমুনা মুছে ফেলা হয়েছে।"
+        }
+    }
+
+    fun toggleSpeakerProfileAuthorized(profile: VoiceProfileEntity) {
+        viewModelScope.launch {
+            val updated = profile.copy(isAuthorized = !profile.isAuthorized)
+            repository.updateVoiceProfile(updated)
+            runCatching {
+                cloudSpeakerRepositoryOrNull()?.syncSpeakerProfileMetadata(
+                    profileId = updated.id,
+                    name = updated.name,
+                    role = updated.role,
+                    embeddingCsv = updated.embeddingCsv,
+                    sampleCount = updated.sampleCount,
+                    pitchMeanHz = updated.pitchMeanHz,
+                    energyDb = updated.energyDb,
+                    isAuthorized = updated.isAuthorized,
+                    verifyThreshold = updated.verifyThreshold
+                )
+            }
+        }
+    }
+
+    fun toggleSpeakerProfileRole(profile: VoiceProfileEntity) {
+        viewModelScope.launch {
+            val nextRole = if (profile.role.equals("OWNER", ignoreCase = true)) "KNOWN" else "OWNER"
+            val updated = profile.copy(role = nextRole)
+            repository.updateVoiceProfile(updated)
+            val label = if (nextRole == "OWNER") "মালিক (Owner)" else "পরিচিত কণ্ঠ (Known)"
+            _speakerStatusNotice.value = "${updated.name}-এর রোল এখন: $label"
+            runCatching {
+                cloudSpeakerRepositoryOrNull()?.syncSpeakerProfileMetadata(
+                    profileId = updated.id,
+                    name = updated.name,
+                    role = updated.role,
+                    embeddingCsv = updated.embeddingCsv,
+                    sampleCount = updated.sampleCount,
+                    pitchMeanHz = updated.pitchMeanHz,
+                    energyDb = updated.energyDb,
+                    isAuthorized = updated.isAuthorized,
+                    verifyThreshold = updated.verifyThreshold
+                )
+            }
+        }
+    }
+
+    fun rebuildAllSpeakerModels() {
+        viewModelScope.launch {
+            _speakerBusy.value = true
+            try {
+                val count = repository.rebuildAllSpeakerModels()
+                _speakerStatusNotice.value = if (count > 0) {
+                    "✓ $count টি স্পিকারের SpeakerModel সেন্ট্রয়েড পুনরায় তৈরি হয়েছে।"
+                } else {
+                    "রিবিল্ড করার মতো কোনো সংরক্ষিত নমুনা নেই।"
+                }
+            } finally {
+                _speakerBusy.value = false
+            }
+        }
+    }
+
+    fun updateSpeakerThreshold(threshold: Float) {
+        val clamped = threshold.coerceIn(0.60f, 0.92f)
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(speakerVerifyThreshold = clamped) }
+        }
+    }
+
+    fun updateBlockUnknownVoiceActions(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateSettings { it.copy(blockUnknownVoiceActions = enabled) }
+        }
+    }
+
+    fun syncAllSpeakerProfilesToCloud() {
+        viewModelScope.launch {
+            val repo = cloudSpeakerRepositoryOrNull()
+            if (repo == null) {
+                _speakerStatusNotice.value = "ক্লাউড সিঙ্কের জন্য Settings থেকে Google Sign-In করো।"
+                return@launch
+            }
+            _cloudSpeakerSyncBusy.value = true
+            try {
+                val profiles = repository.getAllVoiceProfilesOnce()
+                if (profiles.isEmpty()) {
+                    _speakerStatusNotice.value = "সিঙ্ক করার মতো কোনো প্রোফাইল নেই।"
+                    return@launch
+                }
+                var okCount = 0
+                for (p in profiles) {
+                    val res = repo.syncSpeakerProfileMetadata(
+                        profileId = p.id,
+                        name = p.name,
+                        role = p.role,
+                        embeddingCsv = p.embeddingCsv,
+                        sampleCount = p.sampleCount,
+                        pitchMeanHz = p.pitchMeanHz,
+                        energyDb = p.energyDb,
+                        isAuthorized = p.isAuthorized,
+                        verifyThreshold = p.verifyThreshold
+                    )
+                    if (res.isSuccess) okCount++
+                }
+                _speakerStatusNotice.value = "✓ $okCount/${profiles.size} টি প্রোফাইল মেটাডেটা নিরাপদে ক্লাউডে সিঙ্ক হয়েছে (অডিও ফাইল ডিভাইসেই থাকে)।"
+            } finally {
+                _cloudSpeakerSyncBusy.value = false
+            }
+        }
+    }
+
     override fun onCleared() {
         chatJob?.cancel()
+        speakerRecordJob?.cancel()
+        liveSpeakerVerifyJob?.cancel()
+        voiceManager.cancelSpeakerCapture()
         voiceManager.disableHandsFreeLoop("activity")
         voiceManager.stopSpeaking()
         super.onCleared()

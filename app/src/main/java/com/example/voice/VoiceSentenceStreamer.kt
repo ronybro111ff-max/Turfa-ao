@@ -1,15 +1,17 @@
 package com.example.voice
 
 /**
- * Splits a progressively streaming LLM response into ready-to-speak natural sentences
- * so Gemini Natural Voice starts speaking the first sentence while later sentences are
- * still streaming from the model — mimicking Gemini Live's instant turn-taking.
+ * Splits a progressively streaming LLM response into ready-to-speak natural phrases
+ * so Gemini Natural Voice starts speaking the very first opening clause immediately
+ * while later sentences are still streaming from the model.
  */
 class VoiceSentenceStreamer(
-    private val minSentenceChars: Int = 8
+    private val minSentenceChars: Int = 5,
+    private val firstClauseMinChars: Int = 16
 ) {
     private var emittedCount = 0
     private var lastPrefix = ""
+    private var emittedAnyChunk = false
 
     fun extractReadySentences(accumulated: String): List<String> {
         if (accumulated.isBlank()) return emptyList()
@@ -32,14 +34,26 @@ class VoiceSentenceStreamer(
         var i = 0
         while (i < pending.length) {
             val ch = pending[i]
-            val isBoundary = ch == '।' || ch == '?' || ch == '!' || ch == '\n' ||
+            val isSentenceBoundary = ch == '।' || ch == '?' || ch == '!' || ch == '\n' ||
                 (ch == '.' && (i + 1 >= pending.length || pending[i + 1].isWhitespace()))
-            if (isBoundary) {
+            val isFirstClauseBoundary = !emittedAnyChunk && ready.isEmpty() &&
+                (ch == ',' || ch == ';' || ch == '—' || ch == '–' || ch == ':')
+
+            if (isSentenceBoundary) {
                 val candidateRaw = pending.substring(cursor, i + 1)
                 val cleaned = cleanForSpeech(candidateRaw)
                 if (cleaned.length >= minSentenceChars) {
                     ready.add(cleaned)
                     cursor = i + 1
+                    emittedAnyChunk = true
+                }
+            } else if (isFirstClauseBoundary) {
+                val candidateRaw = pending.substring(cursor, i + 1)
+                val cleaned = cleanForSpeech(candidateRaw)
+                if (cleaned.length >= firstClauseMinChars) {
+                    ready.add(cleaned)
+                    cursor = i + 1
+                    emittedAnyChunk = true
                 }
             }
             i++
@@ -58,12 +72,14 @@ class VoiceSentenceStreamer(
         val tail = cleanForSpeech(finalText.substring(emittedCount))
         emittedCount = finalText.length
         lastPrefix = finalText
+        if (tail.isNotBlank()) emittedAnyChunk = true
         return tail.takeIf { it.isNotBlank() }
     }
 
     fun reset() {
         emittedCount = 0
         lastPrefix = ""
+        emittedAnyChunk = false
     }
 
     private fun cleanForSpeech(raw: String): String = raw

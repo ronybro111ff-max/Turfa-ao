@@ -660,11 +660,15 @@ fun MayaAnimatedStartupScreen(
     assistantName: String = "TURFA",
     animationsEnabled: Boolean = true,
     particlesEnabled: Boolean = true,
+    shouldShowApiSetup: () -> Boolean = { false },
+    onApiSetupCompleted: () -> Unit = {},
+    apiSetupContent: (@Composable (onDone: () -> Unit) -> Unit)? = null,
     onSpeakLine: (String) -> Unit = {},
     onPlayWelcomeVoice: () -> Unit = {},
     onStartupComplete: () -> Unit
 ) {
     var stage by remember { mutableIntStateOf(0) } // 0 cozy, 1 glowing dot, 2 awake constellation, 3 sequential orbit icons, 4 final intro
+    var waitingForApiSetup by remember { mutableStateOf(false) }
     var visibleFeatureCount by remember { mutableIntStateOf(0) }
     var activeFeatureLine by remember { mutableStateOf("") }
     var introFinished by remember { mutableStateOf(false) }
@@ -727,7 +731,11 @@ fun MayaAnimatedStartupScreen(
         when (stage) {
             0 -> {
                 delay(3800L)
-                stage = 1
+                if (apiSetupContent != null && shouldShowApiSetup()) {
+                    waitingForApiSetup = true
+                } else {
+                    stage = 1
+                }
             }
             1 -> {
                 onSpeakLine("আলোটা ধীরে ধীরে জেগে উঠছে... একটু অপেক্ষা করো।")
@@ -760,6 +768,15 @@ fun MayaAnimatedStartupScreen(
                 introFinished = true
             }
         }
+    }
+
+    if (waitingForApiSetup && apiSetupContent != null) {
+        apiSetupContent {
+            waitingForApiSetup = false
+            onApiSetupCompleted()
+            stage = 1
+        }
+        return
     }
 
     Box(

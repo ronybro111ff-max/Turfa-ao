@@ -443,9 +443,20 @@ class ExampleUnitTest {
     @Test
     fun `tts fallback chain and error classification protect against retired models without hiding app check`() {
         val chain = com.example.ai.ttsModelFallbackChain()
-        assertEquals("gemini-3.1-flash-tts-preview", chain.first())
-        assertTrue(chain.contains("gemini-3.8-flash-tts"))
+        assertEquals("gemini-3.8-flash-tts", chain.first())
         assertTrue(chain.contains("gemini-3.8-flash-lite-tts"))
+        assertTrue(chain.contains("gemini-3.1-flash-tts-preview"))
+
+        assertEquals(
+            listOf("gemini-3.1-flash-tts-preview", "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"),
+            com.example.ai.prioritizedTtsModels("gemini-3.1-flash-tts-preview")
+        )
+        assertEquals(chain, com.example.ai.prioritizedTtsModels("unknown-model"))
+        assertEquals(chain, com.example.ai.prioritizedTtsModels(null))
+
+        assertTrue(com.example.voice.computeAudioDrainTimeoutMs(24000, 24000) in 1700L..1800L)
+        assertTrue(com.example.voice.computeAudioDrainTimeoutMs(0, 24000) == 300L)
+        assertEquals(12_000L, com.example.voice.computeAudioDrainTimeoutMs(24000 * 30, 24000))
 
         assertTrue(com.example.ai.isAudioMimeType("audio/L16;codec=pcm;rate=24000"))
         assertTrue(com.example.ai.isAudioMimeType("audio/wav"))
@@ -457,6 +468,8 @@ class ExampleUnitTest {
 
         assertTrue(com.example.ai.isModelUnavailableOrRetiredError(newServerException("404 models/gemini-3.1-flash-tts-preview is not found")))
         assertTrue(com.example.ai.isModelUnavailableOrRetiredError(IllegalStateException("This model has been shut down")))
+        assertTrue(com.example.ai.isModelUnavailableOrRetiredError(IllegalStateException("Model is not enabled for this project")))
+        assertTrue(com.example.ai.isModelUnavailableOrRetiredError(IllegalStateException("Model does not exist")))
         assertFalse(com.example.ai.isModelUnavailableOrRetiredError(newServerException("403 App Check token is invalid")))
     }
 
@@ -465,5 +478,311 @@ class ExampleUnitTest {
         val streamer = com.example.voice.VoiceSentenceStreamer()
         assertEquals(emptyList<String>(), streamer.extractReadySentences("হ্যাঁ আমি শুনছি"))
         assertEquals("হ্যাঁ আমি শুনছি", streamer.flushRemaining("হ্যাঁ আমি শুনছি"))
+    }
+
+    @Test
+    fun `voice sentence streamer flushes first clause early for instant chat voice`() {
+        val streamer = com.example.voice.VoiceSentenceStreamer()
+        val early = streamer.extractReadySentences("হ্যালো জান আমি শুনছি, আমি এখনই তোমার কাজটা করে দিচ্ছি")
+        assertEquals(listOf("হ্যালো জান আমি শুনছি,"), early)
+        // After the opening chunk, commas should no longer split mid-sentence
+        val mid = streamer.extractReadySentences("হ্যালো জান আমি শুনছি, আমি এখনই তোমার কাজটা, ধীরেসুস্থে করে দিচ্ছি")
+        assertEquals(emptyList<String>(), mid)
+        val done = streamer.extractReadySentences("হ্যালো জান আমি শুনছি, আমি এখনই তোমার কাজটা, ধীরেসুস্থে করে দিচ্ছি।")
+        assertEquals(listOf("আমি এখনই তোমার কাজটা, ধীরেসুস্থে করে দিচ্ছি।"), done)
+    }
+
+    private fun buildSyntheticVoiceWav(
+        fundamentalHz: Double,
+        harmonicWeights: DoubleArray,
+        durationSec: Double = 1.4,
+        sampleRate: Int = 16000,
+        amplitude: Double = 14000.0
+    ): ByteArray {
+        val total = (sampleRate * durationSec).toInt()
+        val pcm = ByteArray(total * 2)
+        val weightSum = harmonicWeights.sum().coerceAtLeast(1.0)
+        for (i in 0 until total) {
+            val t = i.toDouble() / sampleRate
+            // Slight natural vibrato so pitch variance behaves like real speech
+            val modFreq = fundamentalHz * (1.0 + 0.018 * sin(2.0 * Math.PI * 4.5 * t))
+            var v = 0.0
+            for (h in harmonicWeights.indices) {
+                v += harmonicWeights[h] * sin(2.0 * Math.PI * modFreq * (h + 1) * t)
+            }
+            val env = 0.8 + 0.2 * sin(2.0 * Math.PI * 3.0 * t)
+            val s = ((v / weightSum) * amplitude * env).toInt().coerceIn(-32000, 32000).toShort()
+            pcm[i * 2] = (s.toInt() and 0xFF).toByte()
+            pcm[i * 2 + 1] = ((s.toInt() shr 8) and 0xFF).toByte()
+        }
+        return createWavBytesFromPcm(pcm, sampleRate = sampleRate)
+    }
+
+    @Test
+    fun `speaker model encodes 32D embedding and separates owner known and unknown voices`() {
+        val ownerWav1 = buildSyntheticVoiceWav(118.0, doubleArrayOf(1.0, 0.75, 0.45, 0.2, 0.1))
+        val ownerWav2 = buildSyntheticVoiceWav(121.0, doubleArrayOf(1.0, 0.72, 0.42, 0.18, 0.09))
+        val ownerTest = buildSyntheticVoiceWav(119.5, doubleArrayOf(1.0, 0.74, 0.44, 0.19, 0.1))
+        val knownWav = buildSyntheticVoiceWav(225.0, doubleArrayOf(0.5, 1.0, 0.7, 0.55, 0.35, 0.25))
+        val unknownWav = buildSyntheticVoiceWav(305.0, doubleArrayOf(0.25, 0.4, 0.85, 1.0, 0.9, 0.65, 0.4))
+
+        val ownerFeat1 = com.example.voice.SpeakerModel.analyzeWavBytes(ownerWav1)
+        val ownerFeat2 = com.example.voice.SpeakerModel.analyzeWavBytes(ownerWav2)
+        val knownFeat = com.example.voice.SpeakerModel.analyzeWavBytes(knownWav)
+        assertNotNull(ownerFeat1)
+        assertNotNull(ownerFeat2)
+        assertNotNull(knownFeat)
+
+        val csv = com.example.voice.SpeakerModel.encodeEmbedding(ownerFeat1!!.embedding)
+        assertTrue("Embedding CSV must stay under Firestore 1024-char limit, got ${csv.length}", csv.length <= 1024)
+        val decoded = com.example.voice.SpeakerModel.decodeEmbedding(csv)
+        assertEquals(com.example.voice.SPEAKER_EMBEDDING_DIM, decoded.size)
+        assertTrue(com.example.voice.SpeakerModel.cosineSimilarity(ownerFeat1.embedding, decoded) > 0.999f)
+
+        val ownerProfileBase = com.example.data.local.VoiceProfileEntity(
+            id = 1L,
+            name = "Roni",
+            enrollmentPhrase = "Owner phrase",
+            pitchMeanHz = ownerFeat1.pitchMeanHz,
+            energyDb = ownerFeat1.energyDb,
+            role = "OWNER",
+            isAuthorized = true
+        )
+        val sample1 = com.example.data.local.SpeakerSampleEntity(
+            id = 10L,
+            profileId = 1L,
+            label = "Sample 1",
+            filePath = "",
+            durationSec = ownerFeat1.durationSec,
+            pitchHz = ownerFeat1.pitchMeanHz,
+            energyDb = ownerFeat1.energyDb,
+            qualityScore = ownerFeat1.qualityScore,
+            embeddingCsv = com.example.voice.SpeakerModel.encodeEmbedding(ownerFeat1.embedding)
+        )
+        val sample2 = com.example.data.local.SpeakerSampleEntity(
+            id = 11L,
+            profileId = 1L,
+            label = "Sample 2",
+            filePath = "",
+            durationSec = ownerFeat2!!.durationSec,
+            pitchHz = ownerFeat2.pitchMeanHz,
+            energyDb = ownerFeat2.energyDb,
+            qualityScore = ownerFeat2.qualityScore,
+            embeddingCsv = com.example.voice.SpeakerModel.encodeEmbedding(ownerFeat2.embedding)
+        )
+        val ownerProfile = com.example.voice.SpeakerModel.rebuildProfileFromSamples(ownerProfileBase, listOf(sample1, sample2))
+        assertEquals(2, ownerProfile.sampleCount)
+        assertTrue(ownerProfile.embeddingCsv.isNotBlank())
+
+        val knownProfile = com.example.data.local.VoiceProfileEntity(
+            id = 2L,
+            name = "Friend",
+            enrollmentPhrase = "Known phrase",
+            role = "KNOWN",
+            embeddingCsv = com.example.voice.SpeakerModel.encodeEmbedding(knownFeat!!.embedding),
+            pitchMeanHz = knownFeat.pitchMeanHz,
+            energyDb = knownFeat.energyDb,
+            sampleCount = 1,
+            isAuthorized = true
+        )
+        val profiles = listOf(ownerProfile, knownProfile)
+
+        val ownerResult = com.example.voice.SpeakerModel.verifyWav(ownerTest, profiles, defaultThreshold = 0.78f)
+        assertEquals(com.example.voice.SpeakerVerificationStatus.OWNER_VERIFIED, ownerResult.status)
+        assertEquals("Roni", ownerResult.matchedName)
+        assertTrue("Expected high owner similarity, got ${ownerResult.similarity}", ownerResult.similarity >= 0.85f)
+        assertTrue(ownerResult.toAiContextNote().contains("OWNER"))
+
+        val knownResult = com.example.voice.SpeakerModel.verifyWav(knownWav, profiles, defaultThreshold = 0.78f)
+        assertEquals(com.example.voice.SpeakerVerificationStatus.KNOWN_SPEAKER, knownResult.status)
+        assertEquals("Friend", knownResult.matchedName)
+        assertTrue(knownResult.toAiContextNote().contains("KNOWN SPEAKER"))
+
+        val unknownResult = com.example.voice.SpeakerModel.verifyWav(unknownWav, profiles, defaultThreshold = 0.78f)
+        assertEquals(com.example.voice.SpeakerVerificationStatus.UNKNOWN_SPEAKER, unknownResult.status)
+        assertTrue(unknownResult.toAiContextNote().contains("UNKNOWN"))
+
+        // Rebuilding after deleting one sample updates sampleCount accurately
+        val rebuiltAfterDelete = com.example.voice.SpeakerModel.rebuildProfileFromSamples(ownerProfile, listOf(sample1))
+        assertEquals(1, rebuiltAfterDelete.sampleCount)
+        val rebuiltEmpty = com.example.voice.SpeakerModel.rebuildProfileFromSamples(ownerProfile, emptyList())
+        assertEquals(0, rebuiltEmpty.sampleCount)
+        assertEquals("", rebuiltEmpty.embeddingCsv)
+    }
+
+    @Test
+    fun `isVoiceQuotaOrLimitError detects quota billing and auth limit responses`() {
+        assertTrue(com.example.voice.isVoiceQuotaOrLimitError("HTTP 429 Too Many Requests"))
+        assertTrue(com.example.voice.isVoiceQuotaOrLimitError("HTTP 402 payment required"))
+        assertTrue(com.example.voice.isVoiceQuotaOrLimitError("HTTP 401 invalid_api_key"))
+        assertTrue(com.example.voice.isVoiceQuotaOrLimitError("Monthly quota exceeded for voice"))
+        assertTrue(com.example.voice.isVoiceQuotaOrLimitError("Insufficient credits remaining"))
+        assertTrue(com.example.voice.isVoiceQuotaOrLimitError("Rate limit hit, slow down"))
+        assertTrue(com.example.voice.isVoiceQuotaOrLimitError("RESOURCE_EXHAUSTED"))
+        assertTrue(com.example.voice.isVoiceQuotaOrLimitError("Character limit reached"))
+
+        assertFalse(com.example.voice.isVoiceQuotaOrLimitError("Socket timeout connecting to host"))
+        assertFalse(com.example.voice.isVoiceQuotaOrLimitError("HTTP 500 internal server error"))
+        assertFalse(com.example.voice.isVoiceQuotaOrLimitError("HTTP 404 voice id not found"))
+        assertFalse(com.example.voice.isVoiceQuotaOrLimitError("Unknown host exception"))
+    }
+
+    @Test
+    fun `buildVoiceFailoverOrder rotates all configured providers and honors cooldowns`() {
+        val elevenOrder = com.example.voice.buildVoiceFailoverOrder(
+            preferredEngine = "ElevenLabs",
+            hasCartesia = true,
+            hasElevenPrimary = true,
+            hasElevenBackup = true,
+            hasMaya1 = true
+        )
+        assertEquals(
+            listOf(
+                com.example.voice.VoiceProviderId.ELEVENLABS_PRIMARY,
+                com.example.voice.VoiceProviderId.ELEVENLABS_BACKUP,
+                com.example.voice.VoiceProviderId.CARTESIA,
+                com.example.voice.VoiceProviderId.MAYA1,
+                com.example.voice.VoiceProviderId.GEMINI_NATURAL
+            ),
+            elevenOrder
+        )
+
+        val cartesiaOrder = com.example.voice.buildVoiceFailoverOrder(
+            preferredEngine = "Cartesia",
+            hasCartesia = true,
+            hasElevenPrimary = true,
+            hasElevenBackup = true,
+            hasMaya1 = false
+        )
+        assertEquals(
+            listOf(
+                com.example.voice.VoiceProviderId.CARTESIA,
+                com.example.voice.VoiceProviderId.ELEVENLABS_PRIMARY,
+                com.example.voice.VoiceProviderId.ELEVENLABS_BACKUP,
+                com.example.voice.VoiceProviderId.GEMINI_NATURAL
+            ),
+            cartesiaOrder
+        )
+
+        val mayaOrder = com.example.voice.buildVoiceFailoverOrder(
+            preferredEngine = "Maya-1 Voice",
+            hasCartesia = true,
+            hasElevenPrimary = false,
+            hasElevenBackup = true,
+            hasMaya1 = true
+        )
+        assertEquals(
+            listOf(
+                com.example.voice.VoiceProviderId.MAYA1,
+                com.example.voice.VoiceProviderId.CARTESIA,
+                com.example.voice.VoiceProviderId.ELEVENLABS_BACKUP,
+                com.example.voice.VoiceProviderId.GEMINI_NATURAL
+            ),
+            mayaOrder
+        )
+
+        val geminiOrder = com.example.voice.buildVoiceFailoverOrder(
+            preferredEngine = "Gemini Natural",
+            hasCartesia = true,
+            hasElevenPrimary = true,
+            hasElevenBackup = false,
+            hasMaya1 = true
+        )
+        assertEquals(
+            listOf(
+                com.example.voice.VoiceProviderId.GEMINI_NATURAL,
+                com.example.voice.VoiceProviderId.CARTESIA,
+                com.example.voice.VoiceProviderId.ELEVENLABS_PRIMARY,
+                com.example.voice.VoiceProviderId.MAYA1
+            ),
+            geminiOrder
+        )
+
+        // Cooldown rotation pushes exhausted providers behind healthy ones
+        val cooldowns = mapOf(
+            com.example.voice.VoiceProviderId.ELEVENLABS_PRIMARY to 200_000L,
+            com.example.voice.VoiceProviderId.ELEVENLABS_BACKUP to 50_000L // expired
+        )
+        val rotated = com.example.voice.buildVoiceFailoverOrder(
+            preferredEngine = "ElevenLabs",
+            hasCartesia = true,
+            hasElevenPrimary = true,
+            hasElevenBackup = true,
+            hasMaya1 = false,
+            cooldownsMs = cooldowns,
+            nowMs = 100_000L
+        )
+        assertEquals(
+            listOf(
+                com.example.voice.VoiceProviderId.ELEVENLABS_BACKUP,
+                com.example.voice.VoiceProviderId.CARTESIA,
+                com.example.voice.VoiceProviderId.GEMINI_NATURAL,
+                com.example.voice.VoiceProviderId.ELEVENLABS_PRIMARY
+            ),
+            rotated
+        )
+
+        // If every configured provider is cooling down, preserve the original preferred order
+        val allCooling = com.example.voice.VoiceProviderId.entries.associateWith { 500_000L }
+        val fallbackOrder = com.example.voice.buildVoiceFailoverOrder(
+            preferredEngine = "ElevenLabs",
+            hasCartesia = true,
+            hasElevenPrimary = true,
+            hasElevenBackup = true,
+            hasMaya1 = true,
+            cooldownsMs = allCooling,
+            nowMs = 100_000L
+        )
+        assertEquals(elevenOrder, fallbackOrder)
+    }
+
+    @Test
+    fun `smart api key router detects any provider key regardless of field order`() {
+        val mixed = com.example.core.SmartApiKeyRouter.routeApiKeys(
+            listOf(
+                "  \"sk_car_cartesia_123456\"  ",
+                "https://voice.example.com/tts",
+                "AIzaSyTestGeminiKeyValue1234567890",
+                "sk_eleven_primary_1111",
+                "sk_eleven_backup_2222"
+            )
+        )
+        assertEquals("sk_car_cartesia_123456", mixed.cartesiaKey)
+        assertEquals("https://voice.example.com/tts", mixed.maya1Url)
+        assertEquals("AIzaSyTestGeminiKeyValue1234567890", mixed.geminiKey)
+        assertEquals("sk_eleven_primary_1111", mixed.elevenLabsPrimaryKey)
+        assertEquals("sk_eleven_backup_2222", mixed.elevenLabsBackupKey)
+        assertEquals("ElevenLabs", mixed.preferredVoiceEngine)
+        assertEquals(5, mixed.totalProvided)
+
+        // Legacy 32-char hex ElevenLabs key + Bearer prefix token + duplicate dedup
+        val legacy = com.example.core.SmartApiKeyRouter.routeApiKeys(
+            listOf(
+                "0123456789abcdef0123456789abcdef",
+                "0123456789abcdef0123456789abcdef",
+                "Bearer my_secret_token_99"
+            )
+        )
+        assertEquals("0123456789abcdef0123456789abcdef", legacy.elevenLabsPrimaryKey)
+        assertEquals("", legacy.elevenLabsBackupKey)
+        assertEquals("my_secret_token_99", legacy.maya1BearerToken)
+        assertEquals(2, legacy.totalProvided)
+
+        // Cartesia-only selects Cartesia as primary voice engine
+        val cartesiaOnly = com.example.core.SmartApiKeyRouter.routeApiKeys(listOf("sk_car_only_999"))
+        assertEquals("Cartesia", cartesiaOnly.preferredVoiceEngine)
+
+        // Empty list returns defaults
+        val empty = com.example.core.SmartApiKeyRouter.routeApiKeys(listOf("", "   "))
+        assertFalse(empty.hasAnyConfigured)
+        assertEquals("Gemini Natural", empty.preferredVoiceEngine)
+
+        // Unrecognized key with Maya URL present goes to Maya token; otherwise fills open voice slot
+        val withUrl = com.example.core.SmartApiKeyRouter.routeApiKeys(
+            listOf("https://my-host.test/tts", "custom_token_abc")
+        )
+        assertEquals("https://my-host.test/tts", withUrl.maya1Url)
+        assertEquals("custom_token_abc", withUrl.maya1BearerToken)
+        assertEquals("Maya-1 Voice", withUrl.preferredVoiceEngine)
     }
 }

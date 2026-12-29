@@ -118,11 +118,17 @@ interface GeneratedImageDao {
 
 @Dao
 interface VoiceProfileDao {
-    @Query("SELECT * FROM voice_profiles ORDER BY createdAt DESC")
+    @Query("SELECT * FROM voice_profiles ORDER BY CASE WHEN role = 'OWNER' THEN 0 ELSE 1 END, createdAt DESC")
     fun observeProfiles(): Flow<List<VoiceProfileEntity>>
+
+    @Query("SELECT * FROM voice_profiles ORDER BY CASE WHEN role = 'OWNER' THEN 0 ELSE 1 END, createdAt DESC")
+    suspend fun getAllProfilesOnce(): List<VoiceProfileEntity>
 
     @Query("SELECT * FROM voice_profiles WHERE isAuthorized = 1")
     suspend fun getAuthorizedProfiles(): List<VoiceProfileEntity>
+
+    @Query("SELECT * FROM voice_profiles WHERE id = :id LIMIT 1")
+    suspend fun getProfileById(id: Long): VoiceProfileEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertProfile(profile: VoiceProfileEntity): Long
@@ -243,4 +249,25 @@ interface SavedPhotoDao {
 
     @Query("DELETE FROM saved_photos WHERE id = :id")
     suspend fun deletePhoto(id: Long)
+}
+
+@Dao
+interface SpeakerSampleDao {
+    @Query("SELECT * FROM speaker_samples ORDER BY createdAt DESC")
+    fun observeAllSamples(): Flow<List<SpeakerSampleEntity>>
+
+    @Query("SELECT * FROM speaker_samples WHERE profileId = :profileId ORDER BY createdAt DESC")
+    suspend fun getSamplesForProfile(profileId: Long): List<SpeakerSampleEntity>
+
+    @Query("SELECT * FROM speaker_samples WHERE id = :id LIMIT 1")
+    suspend fun getSampleById(id: Long): SpeakerSampleEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSample(sample: SpeakerSampleEntity): Long
+
+    @Query("DELETE FROM speaker_samples WHERE id = :id")
+    suspend fun deleteSample(id: Long)
+
+    @Query("DELETE FROM speaker_samples WHERE profileId = :profileId")
+    suspend fun deleteSamplesForProfile(profileId: Long)
 }

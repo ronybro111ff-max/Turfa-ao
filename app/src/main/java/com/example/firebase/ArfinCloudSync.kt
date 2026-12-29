@@ -429,6 +429,66 @@ class ArfinCloudRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun syncSpeakerProfileMetadata(
+        profileId: Long,
+        name: String,
+        role: String,
+        embeddingCsv: String,
+        sampleCount: Int,
+        pitchMeanHz: Float,
+        energyDb: Float,
+        isAuthorized: Boolean,
+        verifyThreshold: Float
+    ): Result<Unit> {
+        val uid = auth?.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("ক্লাউড সিঙ্কের জন্য Google Sign-In প্রয়োজন।"))
+        val docId = "speaker_$profileId"
+        val docPath = "users/$uid/speaker_profiles/$docId"
+        return try {
+            val cleanRole = if (role.equals("OWNER", ignoreCase = true)) "OWNER" else "KNOWN"
+            val payload = mapOf<String, Any>(
+                "userId" to uid,
+                "name" to name.trim().ifBlank { "Speaker" }.take(80),
+                "role" to cleanRole,
+                "embeddingCsv" to embeddingCsv.take(1024),
+                "sampleCount" to sampleCount.coerceIn(0, 500),
+                "pitchMeanHz" to pitchMeanHz.toDouble(),
+                "energyDb" to energyDb.toDouble(),
+                "isAuthorized" to isAuthorized,
+                "verifyThreshold" to verifyThreshold.coerceIn(0.55f, 0.94f).toDouble(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            requireDb().collection("users").document(uid)
+                .collection("speaker_profiles").document(docId)
+                .set(payload)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSpeakerProfileMetadata(profileId: Long): Result<Unit> {
+        val uid = auth?.currentUser?.uid ?: return Result.success(Unit)
+        val docId = "speaker_$profileId"
+        val docPath = "users/$uid/speaker_profiles/$docId"
+        return try {
+            requireDb().collection("users").document(uid)
+                .collection("speaker_profiles").document(docId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
 }
 
 class ArfinCloudViewModel(

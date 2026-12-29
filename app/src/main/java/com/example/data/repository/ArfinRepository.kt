@@ -19,6 +19,7 @@ class ArfinRepository(
     val agentTasks: Flow<List<AgentTaskEntity>> = db.agentTaskDao().observeTasks()
     val generatedImages: Flow<List<GeneratedImageEntity>> = db.generatedImageDao().observeImages()
     val voiceProfiles: Flow<List<VoiceProfileEntity>> = db.voiceProfileDao().observeProfiles()
+    val speakerSamples: Flow<List<SpeakerSampleEntity>> = db.speakerSampleDao().observeAllSamples()
     val clonedVoices: Flow<List<ClonedVoiceEntity>> = db.clonedVoiceDao().observeClonedVoices()
     val smartDevices: Flow<List<SmartDeviceEntity>> = db.smartDeviceDao().observeDevices()
     val pcDevices: Flow<List<PcDeviceEntity>> = db.pcDeviceDao().observeDevices()
@@ -106,8 +107,55 @@ class ArfinRepository(
     suspend fun deleteGeneratedImage(id: Long) = db.generatedImageDao().deleteImage(id)
 
     suspend fun insertVoiceProfile(profile: VoiceProfileEntity): Long = db.voiceProfileDao().insertProfile(profile)
-    suspend fun deleteVoiceProfile(id: Long) = db.voiceProfileDao().deleteProfile(id)
+    suspend fun updateVoiceProfile(profile: VoiceProfileEntity) = db.voiceProfileDao().updateProfile(profile)
+    suspend fun deleteVoiceProfile(id: Long) {
+        val samples = db.speakerSampleDao().getSamplesForProfile(id)
+        samples.forEach { runCatching { java.io.File(it.filePath).delete() } }
+        db.speakerSampleDao().deleteSamplesForProfile(id)
+        db.voiceProfileDao().deleteProfile(id)
+    }
+    suspend fun getAllVoiceProfilesOnce(): List<VoiceProfileEntity> = db.voiceProfileDao().getAllProfilesOnce()
     suspend fun getAuthorizedVoiceProfiles(): List<VoiceProfileEntity> = db.voiceProfileDao().getAuthorizedProfiles()
+    suspend fun getVoiceProfileById(id: Long): VoiceProfileEntity? = db.voiceProfileDao().getProfileById(id)
+
+    suspend fun insertSpeakerSample(sample: SpeakerSampleEntity): Long = db.speakerSampleDao().insertSample(sample)
+    suspend fun getSamplesForProfile(profileId: Long): List<SpeakerSampleEntity> = db.speakerSampleDao().getSamplesForProfile(profileId)
+    suspend fun deleteSpeakerSample(id: Long): Long? {
+        val sample = db.speakerSampleDao().getSampleById(id) ?: return null
+        runCatching { java.io.File(sample.filePath).delete() }
+        db.speakerSampleDao().deleteSample(id)
+        rebuildSpeakerProfileModel(sample.profileId)
+        return sample.profileId
+    }
+    suspend fun rebuildSpeakerProfileModel(profileId: Long): VoiceProfileEntity? {
+        val profile = db.voiceProfileDao().getProfileById(profileId) ?: return null
+        val samples = db.speakerSampleDao().getSamplesForProfile(profileId)
+        val rebuilt = com.example.voice.SpeakerModel.rebuildProfileFromSamples(profile, samples)
+        db.voiceProfileDao().updateProfile(rebuilt)
+        return rebuilt
+    }
+    suspend fun rebuildAllSpeakerModels(): Int {
+        val profiles = db.voiceProfileDao().getAllProfilesOnce()
+        var rebuiltCount = 0
+        for (p in profiles) {
+            val samples = db.speakerSampleDao().getSamplesForProfile(p.id)
+            if (samples.isNotEmpty()) {
+                val rebuilt = com.example.voice.SpeakerModel.rebuildProfileFromSamples(p, samples)
+                db.voiceProfileDao().updateProfile(rebuilt)
+                rebuiltCount++
+            }
+        }
+        return rebuiltCount
+    }
+    suspend fun recordVoiceVerificationHit(profileId: Long, confidence: Float) {
+        val profile = db.voiceProfileDao().getProfileById(profileId) ?: return
+        db.voiceProfileDao().updateProfile(
+            profile.copy(
+                lastVerifiedAt = System.currentTimeMillis(),
+                lastConfidence = confidence
+            )
+        )
+    }
 
     suspend fun getActiveClonedVoice(): ClonedVoiceEntity? = db.clonedVoiceDao().getActiveClonedVoice()
     suspend fun insertClonedVoice(voice: ClonedVoiceEntity): Long = db.clonedVoiceDao().insertClonedVoice(voice)

@@ -88,6 +88,7 @@ private val mayaDrawerSections = listOf(
             NavTab("home", "Home", Icons.Default.Home),
             NavTab("settings", "Settings", Icons.Default.Settings),
             NavTab("voice_clone", "Voice Add", Icons.Default.RecordVoiceOver),
+            NavTab("speaker_recognition", "Speaker ID (NUSU)", Icons.Default.Fingerprint),
             NavTab("music", "Music & Focus Audio", Icons.Default.MusicNote),
             NavTab("journal", "Daily Journal & Mood", Icons.Default.EditNote),
             NavTab("chat", "AI Chat", Icons.AutoMirrored.Filled.Chat)
@@ -146,9 +147,11 @@ class MainActivity : ComponentActivity() {
             val currentUser by (firebaseAuth?.authStateFlow() ?: kotlinx.coroutines.flow.flowOf(null))
                 .collectAsStateWithLifecycle(initialValue = firebaseAuth?.currentUser)
             var showSplash by remember { mutableStateOf(true) }
+            var startupApiSetupShown by remember { mutableStateOf(false) }
 
             val mainViewModel: ArfinMainViewModel = viewModel()
             val settings by mainViewModel.settings.collectAsStateWithLifecycle()
+            val latestSettings by rememberUpdatedState(settings)
 
             LaunchedEffect(settings.autoFeelingServiceEnabled) {
                 if (settings.autoFeelingServiceEnabled) {
@@ -174,6 +177,18 @@ class MainActivity : ComponentActivity() {
                         assistantName = settings.assistantName,
                         animationsEnabled = settings.startupAnimationEnabled,
                         particlesEnabled = settings.particleEffectsEnabled,
+                        shouldShowApiSetup = {
+                            !latestSettings.onboardingCompleted ||
+                                !latestSettings.setupV2Completed ||
+                                !mainViewModel.hasAnySavedApiKey()
+                        },
+                        onApiSetupCompleted = { startupApiSetupShown = true },
+                        apiSetupContent = { onApiDone ->
+                            com.example.ui.screens.GenericApiKeySetupScreen(
+                                mainViewModel = mainViewModel,
+                                onDone = onApiDone
+                            )
+                        },
                         onSpeakLine = { line -> mainViewModel.speakText(line) },
                         onPlayWelcomeVoice = { mainViewModel.playStartupWelcomeVoice() },
                         onStartupComplete = { showSplash = false }
@@ -204,7 +219,11 @@ class MainActivity : ComponentActivity() {
                             if (!settings.onboardingCompleted || !settings.setupV2Completed) {
                                 ArfinOnboardingFlow(
                                     mainViewModel = mainViewModel,
-                                    onFinish = { mainViewModel.completeOnboarding() }
+                                    skipApiSetupStep = startupApiSetupShown,
+                                    onFinish = {
+                                        startupApiSetupShown = false
+                                        mainViewModel.completeOnboarding()
+                                    }
                                 )
                             } else {
                     val navController = rememberNavController()
@@ -498,6 +517,12 @@ class MainActivity : ComponentActivity() {
                                                     onBack = { navController.popBackStack() }
                                                 )
                                             }
+                                            composable("speaker_recognition") {
+                                                SpeakerRecognitionScreen(
+                                                    mainViewModel = mainViewModel,
+                                                    onBack = { navController.popBackStack() }
+                                                )
+                                            }
                                             composable("vision") {
                                                 ArfinVisionScreen(viewModel = mainViewModel, onBack = { navController.popBackStack() })
                                             }
@@ -554,6 +579,7 @@ class MainActivity : ComponentActivity() {
                                                 ArfinSecurityGuardianScreen(
                                                     mainViewModel = mainViewModel,
                                                     workspaceViewModel = workspaceViewModel,
+                                                    onOpenSpeakerRecognition = { navigateTo("speaker_recognition") },
                                                     onBack = { navController.popBackStack() }
                                                 )
                                             }

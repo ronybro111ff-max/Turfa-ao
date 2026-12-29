@@ -118,5 +118,32 @@ service cloud.firestore {
                                isValidPreferences(incoming());
       allow delete: if isOwner(userId) && isValidId(prefId);
     }
+
+    function isValidSpeakerProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.role in ['OWNER', 'KNOWN'] &&
+             data.embeddingCsv is string && data.embeddingCsv.size() <= 1024 &&
+             data.sampleCount is int && data.sampleCount >= 0 && data.sampleCount <= 500 &&
+             data.pitchMeanHz is number &&
+             data.energyDb is number &&
+             data.isAuthorized is bool &&
+             data.verifyThreshold is number && data.verifyThreshold >= 0.5 && data.verifyThreshold <= 0.98 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/speaker_profiles/{profileId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(profileId);
+      allow create, update: if isOwner(userId) &&
+                               isValidId(profileId) &&
+                               incoming().userId == request.auth.uid &&
+                               incoming().keys().hasOnly([
+                                 'userId', 'name', 'role', 'embeddingCsv', 'sampleCount',
+                                 'pitchMeanHz', 'energyDb', 'isAuthorized', 'verifyThreshold', 'updatedAt'
+                               ]) &&
+                               isValidSpeakerProfile(incoming());
+      allow delete: if isOwner(userId) && isValidId(profileId);
+    }
   }
 }

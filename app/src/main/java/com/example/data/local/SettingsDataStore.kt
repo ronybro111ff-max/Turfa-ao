@@ -64,8 +64,10 @@ data class ArfinSettings(
     val particleEffectsEnabled: Boolean = true,
     val maya1BackendUrl: String = "",
 
-    // C. Voice Guardian & Security (Disabled by default for seamless hands-free control)
+    // C. Voice Guardian & Speaker Recognition
     val voiceRecognitionEnabled: Boolean = false,
+    val speakerVerifyThreshold: Float = 0.78f,
+    val blockUnknownVoiceActions: Boolean = true,
     val sensitiveActionConfirmation: Boolean = false,
     val voiceGuardianMode: String = "Instant",
     val appLockEnabled: Boolean = false,
@@ -173,6 +175,8 @@ class SettingsDataStore(private val context: Context) {
                 particleEffectsEnabled = prefs[KEY_PARTICLE_EFFECTS_ENABLED] ?: true,
                 maya1BackendUrl = prefs[KEY_MAYA1_BACKEND_URL] ?: "",
                 voiceRecognitionEnabled = prefs[KEY_VOICE_REC] ?: false,
+                speakerVerifyThreshold = prefs[KEY_SPEAKER_THRESHOLD] ?: 0.78f,
+                blockUnknownVoiceActions = prefs[KEY_BLOCK_UNKNOWN_VOICE] ?: true,
                 sensitiveActionConfirmation = prefs[KEY_SENSITIVE_CONFIRM] ?: false,
                 voiceGuardianMode = prefs[KEY_GUARDIAN_MODE] ?: "Instant",
                 appLockEnabled = prefs[KEY_APP_LOCK] ?: false,
@@ -266,6 +270,8 @@ class SettingsDataStore(private val context: Context) {
                     particleEffectsEnabled = prefs[KEY_PARTICLE_EFFECTS_ENABLED] ?: true,
                     maya1BackendUrl = prefs[KEY_MAYA1_BACKEND_URL] ?: "",
                     voiceRecognitionEnabled = prefs[KEY_VOICE_REC] ?: false,
+                    speakerVerifyThreshold = prefs[KEY_SPEAKER_THRESHOLD] ?: 0.78f,
+                    blockUnknownVoiceActions = prefs[KEY_BLOCK_UNKNOWN_VOICE] ?: true,
                     sensitiveActionConfirmation = prefs[KEY_SENSITIVE_CONFIRM] ?: false,
                     voiceGuardianMode = prefs[KEY_GUARDIAN_MODE] ?: "Instant",
                     appLockEnabled = prefs[KEY_APP_LOCK] ?: false,
@@ -340,6 +346,8 @@ class SettingsDataStore(private val context: Context) {
                 prefs[KEY_PARTICLE_EFFECTS_ENABLED] = updated.particleEffectsEnabled
                 prefs[KEY_MAYA1_BACKEND_URL] = updated.maya1BackendUrl
                 prefs[KEY_VOICE_REC] = updated.voiceRecognitionEnabled
+                prefs[KEY_SPEAKER_THRESHOLD] = updated.speakerVerifyThreshold.coerceIn(0.55f, 0.94f)
+                prefs[KEY_BLOCK_UNKNOWN_VOICE] = updated.blockUnknownVoiceActions
                 prefs[KEY_SENSITIVE_CONFIRM] = updated.sensitiveActionConfirmation
                 prefs[KEY_GUARDIAN_MODE] = updated.voiceGuardianMode
                 prefs[KEY_APP_LOCK] = updated.appLockEnabled
@@ -437,6 +445,8 @@ class SettingsDataStore(private val context: Context) {
         private val KEY_PARTICLE_EFFECTS_ENABLED = booleanPreferencesKey("particle_effects_enabled")
         private val KEY_MAYA1_BACKEND_URL = stringPreferencesKey("maya1_backend_url")
         private val KEY_VOICE_REC = booleanPreferencesKey("voice_rec")
+        private val KEY_SPEAKER_THRESHOLD = floatPreferencesKey("speaker_verify_threshold")
+        private val KEY_BLOCK_UNKNOWN_VOICE = booleanPreferencesKey("block_unknown_voice_actions")
         private val KEY_SENSITIVE_CONFIRM = booleanPreferencesKey("sensitive_confirm")
         private val KEY_GUARDIAN_MODE = stringPreferencesKey("guardian_mode")
         private val KEY_APP_LOCK = booleanPreferencesKey("app_lock_enabled")

@@ -91,6 +91,12 @@ data class VoiceProfileEntity(
     val pitchMeanHz: Float,
     val energyDb: Float,
     val isAuthorized: Boolean = true,
+    val role: String = "OWNER", // "OWNER" or "KNOWN"
+    val embeddingCsv: String = "",
+    val sampleCount: Int = 0,
+    val verifyThreshold: Float = 0.78f,
+    val lastVerifiedAt: Long = 0L,
+    val lastConfidence: Float = 0f,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -170,5 +176,19 @@ data class SavedPhotoEntity(
     val filePath: String,
     val label: String,
     val aiAnalysis: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "speaker_samples")
+data class SpeakerSampleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val profileId: Long,
+    val label: String,
+    val filePath: String,
+    val durationSec: Float = 0f,
+    val pitchHz: Float = 0f,
+    val energyDb: Float = 0f,
+    val qualityScore: Int = 0,
+    val embeddingCsv: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )

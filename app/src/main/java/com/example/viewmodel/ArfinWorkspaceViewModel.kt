@@ -172,6 +172,8 @@ h1{color:#00E5FF;margin:0 0 8px}</style></head>
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val voiceProfiles: StateFlow<List<VoiceProfileEntity>> = repository.voiceProfiles
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val speakerSamples: StateFlow<List<SpeakerSampleEntity>> = repository.speakerSamples
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val errorLogs: StateFlow<List<ErrorLogEntity>> = repository.errorLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val journalEntries: StateFlow<List<JournalEntryEntity>> = repository.journalEntries

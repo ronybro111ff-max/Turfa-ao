@@ -841,15 +841,21 @@ fun CompleteSettingsScreen(
                     SettingsToggleRow("Voice Recognition Check", settings.voiceRecognitionEnabled) { c -> save { it.copy(voiceRecognitionEnabled = c) } }
                     SettingsToggleRow("Require Confirmation for Sensitive Actions", settings.sensitiveActionConfirmation) { c -> save { it.copy(sensitiveActionConfirmation = c) } }
                     SettingsToggleRow("Touch Guard (Prevent Accidental Taps)", settings.touchGuardEnabled) { c -> save { it.copy(touchGuardEnabled = c) } }
-                    Text("Note: Voice recognition is always paired with explicit UI or PIN confirmation for sensitive operations.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                    OutlinedTextField(value = enrollName, onValueChange = { enrollName = it }, label = { Text("Profile Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Button(onClick = { workspaceViewModel.enrollVoiceProfile(enrollName, "Hey TURFA, authorize me", 5.5f); statusNotice = "Voice profile enrolled." }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Enroll Authorized Voice Profile")
+                    SettingsToggleRow("Block Unknown Voice Actions", settings.blockUnknownVoiceActions) { c -> mainViewModel.updateBlockUnknownVoiceActions(c) }
+                    Text("Note: Real SpeakerModel uses 32-dim on-device acoustic voiceprints (raw audio stays strictly on your phone).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Button(
+                        onClick = { onNavigate("speaker_recognition") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_open_speaker_recognition")
+                    ) {
+                        Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Open Speaker Recognition Studio (NUSU #3)")
                     }
                     voiceProfiles.forEach { prof ->
+                        val roleLabel = if (prof.role.equals("OWNER", ignoreCase = true)) "Owner" else "Known"
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("${prof.name} (RMS ${"%.1f".format(prof.energyDb)}dB)", style = MaterialTheme.typography.bodyMedium)
-                            IconButton(onClick = { workspaceViewModel.deleteVoiceProfile(prof.id) }) {
+                            Text("${prof.name} [$roleLabel] • ${prof.sampleCount} নমুনা", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { mainViewModel.deleteSpeakerProfile(prof.id) }) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Voice Profile")
                             }
                         }

@@ -54,19 +54,34 @@ import com.example.voice.VoiceState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+
 @Composable
-fun ArfinOnboardingFlow(
+fun GenericApiKeySetupScreen(
     mainViewModel: ArfinMainViewModel,
-    onFinish: () -> Unit
+    stepLabel: String? = null,
+    onDone: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val settings by mainViewModel.settings.collectAsStateWithLifecycle()
-    var step by remember { mutableIntStateOf(0) } // 0 = Gemini API Key, 1 = Permissions Auto-Check
-    var aiApiKey by remember {
-        mutableStateOf(mainViewModel.credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY))
+    val initialSlots = remember { mainViewModel.getSavedApiKeySlots(count = 5) }
+    val keyInputs = remember {
+        mutableStateListOf(
+            initialSlots[0],
+            initialSlots[1],
+            initialSlots[2],
+            initialSlots[3],
+            initialSlots[4]
+        )
     }
-    var showKeyPlain by remember { mutableStateOf(false) }
+    var showKeysPlain by remember { mutableStateOf(false) }
+
+    val configuredCount = keyInputs.count { it.isNotBlank() }
+
+    fun readClipboard(): String {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        return cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+    }
 
     Box(
         modifier = Modifier
@@ -87,124 +102,115 @@ fun ArfinOnboardingFlow(
             audioBoost = 0.18f,
             modifier = Modifier.fillMaxSize()
         )
-        when (step) {
-            0 -> {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "সেট করা আছে: $configuredCount / ৫ টি",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ArfinEmerald,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = stepLabel ?: "এপিআই কী সেট করুন",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = com.example.ui.theme.MayaElectricCyan,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = com.example.ui.theme.MayaCardDarkNavy,
+                border = BorderStroke(1.dp, com.example.ui.theme.MayaCardBorderBlue),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 20.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.SpaceBetween
+                        .verticalScroll(rememberScrollState())
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "ধাপ ১ / ২ • Gemini API",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = com.example.ui.theme.MayaElectricCyan,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(26.dp),
-                        color = com.example.ui.theme.MayaCardDarkNavy,
-                        border = BorderStroke(1.dp, com.example.ui.theme.MayaCardBorderBlue),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(com.example.ui.theme.MayaGlowBlue.copy(alpha = 0.24f)),
+                            contentAlignment = Alignment.Center
                         ) {
+                            Icon(
+                                Icons.Default.Key,
+                                contentDescription = "এপিআই কী",
+                                tint = com.example.ui.theme.MayaElectricCyan
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "এপিআই কী সেট করুন",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "যেকোনো API Key দিন — নিজে থেকেই চিনে নেবে",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = com.example.ui.theme.MayaElectricCyan
+                            )
+                        }
+                        IconButton(onClick = { showKeysPlain = !showKeysPlain }) {
+                            Icon(
+                                if (showKeysPlain) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Show or hide API keys",
+                                tint = com.example.ui.theme.MayaSoftStar
+                            )
+                        }
+                    }
+
+                    val bnDigits = listOf("১", "২", "৩", "৪", "৫")
+                    for (idx in 0 until 5) {
+                        val value = keyInputs[idx]
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(46.dp)
-                                        .clip(CircleShape)
-                                        .background(com.example.ui.theme.MayaGlowBlue.copy(alpha = 0.24f)),
-                                    contentAlignment = Alignment.Center
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (value.isNotBlank()) ArfinEmerald.copy(alpha = 0.22f)
+                                    else com.example.ui.theme.MayaGlowBlue.copy(alpha = 0.22f)
                                 ) {
-                                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = com.example.ui.theme.MayaElectricCyan)
-                                }
-                                Column {
                                     Text(
-                                        text = "Google Gemini API Key",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = "একটা ফ্রি API Key দরকার",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = com.example.ui.theme.MayaElectricCyan
+                                        text = if (value.isNotBlank()) "✓ API কী ${bnDigits[idx]}" else "API কী ${bnDigits[idx]}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (value.isNotBlank()) ArfinEmerald else com.example.ui.theme.MayaElectricCyan,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
                             }
-
-                            Text(
-                                text = "এখন আমার মস্তিষ্ক যুক্ত করি: Google Gemini — একটা ফ্রি API Key দরকার।",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold
-                            )
-
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = com.example.ui.theme.MayaDeepBlack.copy(alpha = 0.45f),
-                                border = BorderStroke(1.dp, com.example.ui.theme.MayaCardBorderBlue.copy(alpha = 0.6f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    listOf(
-                                        "১. নিচের 'Free API Key নাও' বাটনে চাপ দাও।",
-                                        "২. Google AI Studio খুলে 'Create API Key' ক্লিক করো।",
-                                        "৩. তৈরি হওয়া Key-টা কপি করো।",
-                                        "৪. এখানে ফিরে এসে Paste করো ও সেভ করো।"
-                                    ).forEach { stepLine ->
-                                        Text(
-                                            text = stepLine,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = com.example.ui.theme.MayaSoftStar
-                                        )
-                                    }
-                                }
-                            }
-
-                            Button(
-                                onClick = {
-                                    val intent = android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse("https://aistudio.google.com/app/apikey")
-                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    runCatching { context.startActivity(intent) }
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = com.example.ui.theme.MayaElectricCyan,
-                                    contentColor = com.example.ui.theme.MayaDeepBlack
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("onboarding_get_free_api_button")
-                            ) {
-                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Free API Key নাও", fontWeight = FontWeight.ExtraBold)
-                            }
-
                             OutlinedTextField(
-                                value = aiApiKey,
-                                onValueChange = { aiApiKey = it },
-                                label = { Text("Gemini API Key এখানে বসাও", color = com.example.ui.theme.MayaSoftStar) },
+                                value = value,
+                                onValueChange = { keyInputs[idx] = it },
+                                placeholder = {
+                                    Text(
+                                        "API Key এখানে বসান",
+                                        color = com.example.ui.theme.MayaSoftStar.copy(alpha = 0.5f)
+                                    )
+                                },
                                 singleLine = true,
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedTextColor = Color.White,
@@ -213,71 +219,89 @@ fun ArfinOnboardingFlow(
                                     unfocusedBorderColor = com.example.ui.theme.MayaCardBorderBlue,
                                     cursorColor = com.example.ui.theme.MayaElectricCyan
                                 ),
-                                visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                                visualTransformation = if (showKeysPlain) VisualTransformation.None else PasswordVisualTransformation(),
                                 trailingIcon = {
-                                    Row {
-                                        IconButton(onClick = { showKeyPlain = !showKeyPlain }) {
-                                            Icon(
-                                                if (showKeyPlain) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = "Toggle visibility",
-                                                tint = com.example.ui.theme.MayaSoftStar
-                                            )
-                                        }
-                                        TextButton(onClick = {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                            val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                                            if (clip.isNotBlank()) aiApiKey = clip
-                                        }) {
-                                            Text("Paste করো", color = com.example.ui.theme.MayaElectricCyan, fontWeight = FontWeight.Bold)
-                                        }
+                                    TextButton(onClick = {
+                                        val clip = readClipboard()
+                                        if (clip.isNotBlank()) keyInputs[idx] = clip
+                                    }) {
+                                        Text(
+                                            "Paste",
+                                            color = com.example.ui.theme.MayaElectricCyan,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth().testTag("onboarding_gemini_key_input")
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("generic_api_key_input_${idx + 1}")
                             )
-
-                            Surface(
-                                color = ArfinEmerald.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "তোমার Key সরাসরি ফোনের এনক্রিপ্টেড Keystore-এ নিরাপদে সেভ থাকবে।",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = com.example.ui.theme.MayaSoftStar,
-                                    modifier = Modifier.padding(10.dp)
-                                )
-                            }
                         }
-                    }
-
-                    Button(
-                        onClick = {
-                            val trimmed = aiApiKey.trim()
-                            if (trimmed.isNotBlank()) {
-                                mainViewModel.saveCustomGeminiApiKey(trimmed)
-                                mainViewModel.speakText("তুরফা এখন ভাবতে পারছে! তোমাকে অনেক ধন্যবাদ তুরফাকে সব সেটআপ করে দেওয়ার জন্য।")
-                                step = 1
-                            }
-                        },
-                        enabled = aiApiKey.trim().isNotBlank(),
-                        shape = RoundedCornerShape(22.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = com.example.ui.theme.MayaGlowBlue,
-                            contentColor = Color.White,
-                            disabledContainerColor = com.example.ui.theme.MayaMidNavy,
-                            disabledContentColor = com.example.ui.theme.MayaSoftStar.copy(alpha = 0.55f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(54.dp)
-                            .testTag("onboarding_save_key_button")
-                    ) {
-                        Text("সেভ করে এগিয়ে যাও →", fontWeight = FontWeight.ExtraBold)
                     }
                 }
             }
 
-            else -> {
+            Button(
+                onClick = {
+                    mainViewModel.saveAutoDetectedApiKeys(keyInputs.toList())
+                    onDone()
+                },
+                shape = RoundedCornerShape(22.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = com.example.ui.theme.MayaGlowBlue,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .testTag("onboarding_save_key_button")
+            ) {
+                Text(
+                    if (configuredCount > 0) "সেভ করে শুরু করো ($configuredCount টি) →"
+                    else "এগিয়ে যাও →",
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ArfinOnboardingFlow(
+    mainViewModel: ArfinMainViewModel,
+    skipApiSetupStep: Boolean = false,
+    onFinish: () -> Unit
+) {
+    var step by remember(skipApiSetupStep) { mutableIntStateOf(if (skipApiSetupStep) 1 else 0) }
+
+    when (step) {
+        0 -> {
+            GenericApiKeySetupScreen(
+                mainViewModel = mainViewModel,
+                stepLabel = "ধাপ ১ / ২ • এপিআই কী সেট করুন",
+                onDone = { step = 1 }
+            )
+        }
+        else -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                com.example.ui.theme.MayaDeepBlack,
+                                com.example.ui.theme.MayaDeepNavy,
+                                com.example.ui.theme.MayaMidNavy
+                            )
+                        )
+                    )
+                    .systemBarsPadding()
+            ) {
+                com.example.ui.components.SnowfallParticleBackdrop(
+                    isLightMode = false,
+                    audioBoost = 0.18f,
+                    modifier = Modifier.fillMaxSize()
+                )
                 ArfinPermissionsAutoCheckContent(
                     isOnboarding = true,
                     mainViewModel = mainViewModel,

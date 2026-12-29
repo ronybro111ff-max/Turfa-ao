@@ -433,11 +433,16 @@ fun ArfinHomeScreen(
                         handsFreeActive -> "Listening, talk anytime"
                         else -> voiceBanner ?: "Ready to talk with you."
                     }
+                    val isVoiceWarning = micRationale != null ||
+                        voiceBanner?.let {
+                            it.contains("এরর") || it.contains("ব্যর্থ") || it.contains("Mute", ignoreCase = true) ||
+                                it.contains("ভলিউম") || it.contains("বন্ধ")
+                        } == true
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.labelMedium,
                         textAlign = TextAlign.Center,
-                        color = if (micRationale != null || voiceBanner?.contains("এরর") == true) {
+                        color = if (isVoiceWarning) {
                             Color(0xFFD93025)
                         } else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp, bottom = 8.dp)
@@ -791,6 +796,9 @@ fun ArfinChatScreen(
     val chatState by viewModel.chatUiState.collectAsStateWithLifecycle()
     val voiceState by viewModel.voiceState.collectAsStateWithLifecycle()
     val voiceBanner by viewModel.voiceBannerMessage.collectAsStateWithLifecycle()
+    val pendingTasks by viewModel.pendingTasks.collectAsStateWithLifecycle()
+    val activeTaskLabel by viewModel.activeTaskLabel.collectAsStateWithLifecycle()
+    val instantVoiceOn = settings.autoSpeakReplies && settings.voiceOutputEnabled
     val chatEmotion = remember(settings.emotionMood, settings.emotionScore, settings.emotionReason) {
         ArfinEmotionEngine.profileForMood(settings.emotionMood, settings.emotionScore, settings.emotionReason)
     }
@@ -816,7 +824,7 @@ fun ArfinChatScreen(
                 Column {
                     Text("${settings.assistantName} AI Chat", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "${chatEmotion.emoji} ${chatEmotion.bengaliLabel} • ${if (settings.autoSpeakReplies) "ভয়েস ON" else "Mute"}",
+                        "${chatEmotion.emoji} ${chatEmotion.bengaliLabel} • ${if (instantVoiceOn) "তাৎক্ষণিক ভয়েস ON" else "Mute"}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -829,13 +837,13 @@ fun ArfinChatScreen(
             },
             actions = {
                 IconButton(
-                    onClick = { viewModel.setAutoSpeakReplies(!settings.autoSpeakReplies) },
+                    onClick = { viewModel.setAutoSpeakReplies(!instantVoiceOn) },
                     modifier = Modifier.testTag("chat_autospeak_toggle")
                 ) {
                     Icon(
-                        if (settings.autoSpeakReplies) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
-                        contentDescription = if (settings.autoSpeakReplies) "Auto-Speak ON" else "Auto-Speak OFF",
-                        tint = if (settings.autoSpeakReplies) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        if (instantVoiceOn) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                        contentDescription = if (instantVoiceOn) "Instant Voice ON" else "Instant Voice OFF",
+                        tint = if (instantVoiceOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Box {
@@ -879,12 +887,16 @@ fun ArfinChatScreen(
         }
 
         val banner = voiceBanner
+        val isBannerError = banner != null && voiceState == VoiceState.IDLE && !banner.startsWith("শুনেছি") && (
+            banner.contains("এরর") || banner.contains("ব্যর্থ") || banner.contains("Mute", ignoreCase = true) ||
+                banner.contains("ভলিউম") || banner.contains("বন্ধ") || banner.contains("পাওয়া যায়নি")
+            )
         if (voiceState == VoiceState.SPEAKING || voiceState == VoiceState.PROCESSING || !banner.isNullOrBlank()) {
             Surface(
-                color = if (banner != null && voiceState == VoiceState.IDLE && !banner.startsWith("শুনেছি")) {
-                    MaterialTheme.colorScheme.secondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer
+                color = when {
+                    isBannerError -> MaterialTheme.colorScheme.errorContainer
+                    banner != null && voiceState == VoiceState.IDLE && !banner.startsWith("শুনেছি") -> MaterialTheme.colorScheme.secondaryContainer
+                    else -> MaterialTheme.colorScheme.primaryContainer
                 },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
@@ -901,6 +913,7 @@ fun ArfinChatScreen(
                             VoiceState.LISTENING -> "🎤 শুনছি... বাংলায় বলো"
                             else -> banner.orEmpty()
                         },
+                        color = if (isBannerError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
@@ -912,8 +925,18 @@ fun ArfinChatScreen(
                             Text(if (voiceState == VoiceState.LISTENING) "পাঠাও" else "থামাও")
                         }
                     } else if (!banner.isNullOrBlank()) {
-                        TextButton(onClick = { viewModel.clearVoiceBanner() }) {
-                            Text("OK")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (isBannerError) {
+                                TextButton(
+                                    onClick = { viewModel.previewVoice() },
+                                    modifier = Modifier.testTag("chat_retry_voice_button")
+                                ) {
+                                    Text("ভয়েস টেস্ট")
+                                }
+                            }
+                            TextButton(onClick = { viewModel.clearVoiceBanner() }) {
+                                Text("OK")
+                            }
                         }
                     }
                 }
@@ -991,6 +1014,47 @@ fun ArfinChatScreen(
                     }
                 }
                 ChatUiState.Idle -> {}
+            }
+        }
+
+        if (pendingTasks.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                tonalElevation = 2.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        text = if (activeTaskLabel != null) {
+                            "কাজ চলছে • ${pendingTasks.size}টি কাজ কিউতে অপেক্ষায় আছে"
+                        } else {
+                            "${pendingTasks.size}টি কাজ শুরু হচ্ছে..."
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { viewModel.clearPendingTasks() },
+                        modifier = Modifier.testTag("chat_clear_queue_button")
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Clear pending tasks",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
             }
         }
 

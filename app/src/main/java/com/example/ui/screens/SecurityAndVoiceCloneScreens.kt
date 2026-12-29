@@ -477,15 +477,16 @@ private fun ClonedVoiceProfileCard(
 fun ArfinSecurityGuardianScreen(
     mainViewModel: ArfinMainViewModel,
     workspaceViewModel: ArfinWorkspaceViewModel,
+    onOpenSpeakerRecognition: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by mainViewModel.settings.collectAsStateWithLifecycle()
     val voiceProfiles by workspaceViewModel.voiceProfiles.collectAsStateWithLifecycle()
+    val lastVerification by mainViewModel.lastSpeakerVerification.collectAsStateWithLifecycle()
 
     var guardianPin by remember { mutableStateOf("") }
-    var enrollName by remember { mutableStateOf("Primary Owner") }
     var sosContact by remember(settings.sosContactNumber) { mutableStateOf(settings.sosContactNumber) }
     var sosMessage by remember(settings.sosMessage) { mutableStateOf(settings.sosMessage) }
     var statusNotice by remember { mutableStateOf<String?>(null) }
@@ -614,30 +615,43 @@ fun ArfinSecurityGuardianScreen(
                                 onCheckedChange = { c -> scope.launch { mainViewModel.settingsStore.updateSettings { it.copy(sensitiveActionConfirmation = c) } } }
                             )
                         }
-                        OutlinedTextField(
-                            value = enrollName,
-                            onValueChange = { enrollName = it },
-                            label = { Text("Owner Profile Label") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Block Unknown Voice Commands", modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = settings.blockUnknownVoiceActions,
+                                onCheckedChange = { mainViewModel.updateBlockUnknownVoiceActions(it) }
+                            )
+                        }
+                        Text(
+                            lastVerification?.messageBn
+                                ?: "মালিক ও পরিচিত কণ্ঠ শনাক্ত করতে Speaker Recognition Studio থেকে আসল ভয়েস নমুনা রেকর্ড করো।",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        OutlinedButton(
-                            onClick = {
-                                workspaceViewModel.enrollVoiceProfile(enrollName, "Hey ARFIN, verify my voice", 5.5f)
-                                statusNotice = "Authorized Voice Profile enrolled."
-                            },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        Button(
+                            onClick = onOpenSpeakerRecognition,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("security_open_speaker_recognition_button")
                         ) {
-                            Text("Enroll Voice Guardian Profile")
+                            Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Open Speaker Recognition Studio (NUSU #3)")
                         }
                         voiceProfiles.forEach { prof ->
+                            val roleLabel = if (prof.role.equals("OWNER", ignoreCase = true)) "Owner" else "Known"
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("${prof.name} (${"%.1f".format(prof.energyDb)} dB)", style = MaterialTheme.typography.bodyMedium)
-                                IconButton(onClick = { workspaceViewModel.deleteVoiceProfile(prof.id) }) {
+                                Text(
+                                    "${prof.name} [$roleLabel] • ${prof.sampleCount} নমুনা",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { mainViewModel.deleteSpeakerProfile(prof.id) }) {
                                     Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Voice Profile")
                                 }
                             }

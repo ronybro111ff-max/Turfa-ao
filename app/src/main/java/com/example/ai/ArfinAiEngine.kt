@@ -311,7 +311,8 @@ class ArfinAiEngine(
 
     private fun buildSystemInstructionText(
         settings: ArfinSettings,
-        memories: List<MemoryFactEntity>
+        memories: List<MemoryFactEntity>,
+        speakerContext: String = ""
     ): String {
         val memoryBlock = if (settings.longTermMemoryEnabled && memories.isNotEmpty()) {
             memories.joinToString("\n") { "- [${it.category}] ${it.title}: ${it.content}" }
@@ -339,6 +340,12 @@ class ArfinAiEngine(
 
         val emotionBlock = ArfinEmotionEngine.buildEmotionPromptInstruction(settings)
 
+        val speakerSection = if (speakerContext.isNotBlank()) {
+            "\nSpeaker recognition status:\n$speakerContext"
+        } else {
+            ""
+        }
+
         return """
             You are ${settings.assistantName}, a personal intelligent Android AI companion ("${settings.assistantName} AI", made by Roni).
             CRITICAL IDENTITY RULE: Always identify ONLY as ${settings.assistantName} (created by Roni). NEVER say you are Gemini, Google, or any other AI brand.
@@ -347,7 +354,7 @@ class ArfinAiEngine(
             Language rule: $languageGuidance
             Style rule: $lengthGuidance (${settings.responseStyle} style)
             User long-term memory context:
-            $memoryBlock
+            $memoryBlock$speakerSection
             Be truthful: distinguish verified facts from uncertain estimates and never fabricate tool execution results.
         """.trimIndent()
     }
@@ -356,9 +363,10 @@ class ArfinAiEngine(
         modelName: String,
         settings: ArfinSettings,
         memories: List<MemoryFactEntity>,
-        extraInstruction: String = ""
+        extraInstruction: String = "",
+        speakerContext: String = ""
     ): GenerativeModel {
-        val sysText = buildSystemInstructionText(settings, memories) +
+        val sysText = buildSystemInstructionText(settings, memories, speakerContext) +
             if (extraInstruction.isNotBlank()) "\n\n$extraInstruction" else ""
         check(isFirebaseReady()) {
             "Firebase এই APK-তে initialize হয়নি। Settings-এ Gemini API Key বসাও অথবা app/google-services.json সহ APK বিল্ড করো।"
@@ -392,7 +400,8 @@ class ArfinAiEngine(
         extraContext: String = "",
         customApiKey: String = "",
         activeApiSlot: ApiSlotConfig? = null,
-        voiceFastMode: Boolean = false
+        voiceFastMode: Boolean = false,
+        speakerContext: String = ""
     ): Flow<String> = channelFlow {
         val primaryName = settings.selectedModel.ifBlank { "gemini-3.8-flash" }
         val resolvedPair = if (activeApiSlot == null && customApiKey.isBlank()) {
@@ -415,7 +424,8 @@ class ArfinAiEngine(
                     settings = settings,
                     memories = memories,
                     extraContext = extraContext,
-                    preferredModel = slotModel
+                    preferredModel = slotModel,
+                    speakerContext = speakerContext
                 )
                 ApiSlotType.OPENAI_COMPAT, ApiSlotType.GROK_API -> callOpenAiCompatibleChat(
                     slot = effectiveSlot,
@@ -423,7 +433,8 @@ class ArfinAiEngine(
                     history = history,
                     settings = settings,
                     memories = memories,
-                    extraContext = extraContext
+                    extraContext = extraContext,
+                    speakerContext = speakerContext
                 )
                 ApiSlotType.CUSTOM_REST -> callCustomRestChat(
                     slot = effectiveSlot,
@@ -446,7 +457,8 @@ class ArfinAiEngine(
                 settings = settings,
                 memories = memories,
                 extraContext = extraContext,
-                preferredModel = primaryName
+                preferredModel = primaryName,
+                speakerContext = speakerContext
             )
             if (restReply.isNotBlank()) {
                 send(restReply)
@@ -462,14 +474,14 @@ class ArfinAiEngine(
         }
 
         val voiceHint = if (voiceFastMode) {
-            "GEMINI LIVE VOICE RULE: The user just spoke aloud and expects an immediate reply right after finishing. Start with a short, warm, natural opening sentence (4-10 words) so voice playback begins instantly, then add at most 1 brief follow-up sentence. No markdown, no lists, no bullet symbols."
+            "INSTANT VOICE RULE: Start immediately with a short, warm opening phrase (3-8 words followed by '।' or ',' or '!') so voice playback begins right away, then complete your helpful answer concisely. No markdown, no lists, no bullet symbols."
         } else {
             ""
         }
         val combinedInstruction = listOf(extraContext, voiceHint).filter { it.isNotBlank() }.joinToString("\n\n")
 
-        val primary = createChatModel(primaryName, settings, memories, combinedInstruction)
-        val fallback = createChatModel("gemini-3.5-flash-lite", settings, memories, combinedInstruction)
+        val primary = createChatModel(primaryName, settings, memories, combinedInstruction, speakerContext)
+        val fallback = createChatModel("gemini-3.5-flash-lite", settings, memories, combinedInstruction, speakerContext)
 
         val chatHistory = if (settings.conversationMemoryEnabled) {
             sanitizeChatHistoryTurns(history).map { (role, text) ->
@@ -480,7 +492,7 @@ class ArfinAiEngine(
         val turnTimeoutMs = if (voiceFastMode) VOICE_PRIMARY_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
         val result = executeWithTimeoutFailover(
             primaryTimeoutMs = turnTimeoutMs,
-            fallbackTimeoutMs = if (voiceFastMode) 15_000L else FALLBACK_TIMEOUT_MS,
+            fallbackTimeoutMs = FALLBACK_TIMEOUT_MS,
             runPrimary = {
                 if (settings.streamingEnabled) {
                     streamOrUnaryText(
@@ -666,14 +678,15 @@ class ArfinAiEngine(
         history: List<MessageEntity>,
         settings: ArfinSettings,
         memories: List<MemoryFactEntity>,
-        extraContext: String
+        extraContext: String,
+        speakerContext: String = ""
     ): String = withContext(Dispatchers.IO) {
         val base = slot.effectiveEndpoint().trim().trimEnd('/')
         require(base.startsWith("http://") || base.startsWith("https://")) { "Valid http/https Base URL required." }
         val url = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
 
         val messagesArr = JSONArray().apply {
-            val sysText = buildSystemInstructionText(settings, memories) +
+            val sysText = buildSystemInstructionText(settings, memories, speakerContext) +
                 if (extraContext.isNotBlank()) "\n\n$extraContext" else ""
             put(JSONObject().put("role", "system").put("content", sysText))
             if (settings.conversationMemoryEnabled) {
@@ -776,9 +789,10 @@ class ArfinAiEngine(
         settings: ArfinSettings,
         memories: List<MemoryFactEntity>,
         extraContext: String,
-        preferredModel: String = settings.selectedModel
+        preferredModel: String = settings.selectedModel,
+        speakerContext: String = ""
     ): String = withContext(Dispatchers.IO) {
-        val sysText = buildSystemInstructionText(settings, memories) +
+        val sysText = buildSystemInstructionText(settings, memories, speakerContext) +
             if (extraContext.isNotBlank()) "\n\n$extraContext" else ""
         val turns = if (settings.conversationMemoryEnabled) sanitizeChatHistoryTurns(history) else emptyList()
         val contentsArr = JSONArray().apply {
@@ -1151,6 +1165,9 @@ class ArfinAiEngine(
         return Triple(obj.optString("category", "Fact"), title, content)
     }
 
+    @Volatile
+    private var lastWorkingTtsModel: String? = null
+
     @OptIn(PublicPreviewAPI::class)
     suspend fun synthesizeNeuralSpeech(
         text: String,
@@ -1169,7 +1186,8 @@ class ArfinAiEngine(
         suspend fun invokeFirebaseTts(
             modelName: String,
             promptToSend: String,
-            langTag: String?
+            langTag: String?,
+            timeoutMs: Long
         ): Pair<ByteArray, String> {
             check(isFirebaseReady()) {
                 "Firebase AI Logic প্রস্তুত নয় — Gemini Natural Voice চালাতে Firebase সংযোগ প্রয়োজন।"
@@ -1184,7 +1202,7 @@ class ArfinAiEngine(
                     )
                 }
             )
-            return withTimeout(18_000L) {
+            return withTimeout(timeoutMs) {
                 val response = model.generateContent(promptToSend)
                 val inlineParts = response.candidates.firstOrNull()
                     ?.content?.parts?.filterIsInstance<InlineDataPart>()
@@ -1196,10 +1214,11 @@ class ArfinAiEngine(
             }
         }
 
-        // Primary model gemini-3.1-flash-tts-preview, with production TTS failover on 404/retired/429/503/timeout (never 403 App Check)
-        val modelsToTry = ttsModelFallbackChain()
+        // Prioritize the last working model, otherwise production Gemini TTS models before legacy preview.
+        val modelsToTry = prioritizedTtsModels(lastWorkingTtsModel)
         var lastFirebaseError: Throwable? = null
-        outer@ for (modelName in modelsToTry) {
+        outer@ for ((index, modelName) in modelsToTry.withIndex()) {
+            val perAttemptTimeoutMs = if (index == 0 && lastWorkingTtsModel == modelName) 14_000L else 9_000L
             val attemptPlans = buildList {
                 if (normalizedLang != null) add(styledPrompt to normalizedLang)
                 add(styledPrompt to null)
@@ -1207,15 +1226,18 @@ class ArfinAiEngine(
             }
             for ((promptCandidate, langCandidate) in attemptPlans) {
                 try {
-                    return invokeFirebaseTts(
+                    val result = invokeFirebaseTts(
                         modelName = modelName,
                         promptToSend = promptCandidate,
-                        langTag = langCandidate
+                        langTag = langCandidate,
+                        timeoutMs = perAttemptTimeoutMs
                     )
+                    lastWorkingTtsModel = modelName
+                    return result
                 } catch (e: CancellationException) {
                     if (e !is TimeoutCancellationException) throw e
                     lastFirebaseError = e
-                    Log.w(TAG, "Gemini TTS ($modelName) timed out; trying fallback")
+                    Log.w(TAG, "Gemini TTS ($modelName) timed out after ${perAttemptTimeoutMs}ms; trying fallback")
                     break
                 } catch (e: Exception) {
                     lastFirebaseError = e
@@ -1229,7 +1251,6 @@ class ArfinAiEngine(
                         break
                     }
                     if (promptCandidate == cleanText && !isTransientAiFailure(e)) {
-                        // Exhausted variants for this model
                         break
                     }
                 }
@@ -1243,7 +1264,10 @@ class ArfinAiEngine(
                 val attempt = runCatching {
                     callCustomGeminiRestTts(cleanKey, cleanText, chosenVoice, modelName)
                 }
-                if (attempt.isSuccess) return attempt.getOrThrow()
+                if (attempt.isSuccess) {
+                    lastWorkingTtsModel = modelName
+                    return attempt.getOrThrow()
+                }
                 Log.w(TAG, "Custom key REST TTS ($modelName) failed: ${attempt.exceptionOrNull()?.message}")
             }
         }
@@ -1262,7 +1286,7 @@ class ArfinAiEngine(
         apiKey: String,
         promptText: String,
         voiceName: String,
-        ttsModel: String = "gemini-3.1-flash-tts-preview"
+        ttsModel: String = "gemini-3.8-flash-tts"
     ): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
         val bodyObj = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().apply {
@@ -1349,10 +1373,17 @@ internal fun buildGeminiTtsPrompt(deliveryHint: String, transcript: String): Str
 }
 
 internal fun ttsModelFallbackChain(): List<String> = listOf(
-    "gemini-3.1-flash-tts-preview",
     "gemini-3.8-flash-tts",
-    "gemini-3.8-flash-lite-tts"
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.1-flash-tts-preview"
 )
+
+internal fun prioritizedTtsModels(preferred: String?): List<String> {
+    val base = ttsModelFallbackChain()
+    val cleanPref = preferred?.trim().orEmpty()
+    if (cleanPref.isBlank() || cleanPref !in base) return base
+    return listOf(cleanPref) + base.filter { it != cleanPref }
+}
 
 internal fun isAudioMimeType(mimeType: String): Boolean {
     val lower = mimeType.trim().lowercase()
@@ -1379,6 +1410,8 @@ internal fun isModelUnavailableOrRetiredError(error: Throwable): Boolean {
     return Regex("\\b404\\b").containsMatchIn(combined) ||
         "not found" in combined ||
         "is not supported" in combined ||
+        "not enabled" in combined ||
+        "does not exist" in combined ||
         "deprecated" in combined ||
         "shut down" in combined ||
         "shutdown" in combined ||
