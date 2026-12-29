@@ -1,0 +1,1137 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Maya-1 Neural Voice Studio & API Portal</title>
+    <style>
+        :root {
+            --bg-deep: #070b12;
+            --bg-card: rgba(15, 23, 38, 0.88);
+            --bg-input: rgba(7, 11, 18, 0.92);
+            --border: rgba(0, 229, 255, 0.22);
+            --cyan: #00e5ff;
+            --cyan-soft: rgba(0, 229, 255, 0.14);
+            --emerald: #10b981;
+            --amber: #f59e0b;
+            --rose: #f43f5e;
+            --text: #eef4fb;
+            --muted: #93a4bc;
+            --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: var(--font);
+            background: var(--bg-deep);
+            color: var(--text);
+            min-height: 100vh;
+            padding: 20px 14px 48px;
+            background-image:
+                radial-gradient(circle at 12% 14%, rgba(0, 229, 255, 0.10), transparent 36%),
+                radial-gradient(circle at 88% 82%, rgba(99, 102, 241, 0.10), transparent 40%),
+                linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+            background-size: 100% 100%, 100% 100%, 34px 34px, 34px 34px;
+            display: flex;
+            justify-content: center;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 1080px;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .card, header {
+            background: var(--bg-card);
+            border: 1px solid var(--border);
+            border-radius: 18px;
+            padding: 22px;
+            backdrop-filter: blur(12px);
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+        }
+
+        .header-top {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 5px 12px;
+            border-radius: 999px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            border: 1px solid rgba(147, 164, 188, 0.35);
+            background: rgba(147, 164, 188, 0.10);
+            color: var(--muted);
+        }
+        .badge.ok {
+            border-color: rgba(16, 185, 129, 0.45);
+            background: rgba(16, 185, 129, 0.14);
+            color: var(--emerald);
+        }
+        .badge.err {
+            border-color: rgba(244, 63, 94, 0.45);
+            background: rgba(244, 63, 94, 0.14);
+            color: var(--rose);
+        }
+
+        .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: currentColor;
+        }
+
+        h1 {
+            font-size: clamp(1.45rem, 3vw, 2rem);
+            font-weight: 800;
+            letter-spacing: -0.02em;
+            background: linear-gradient(115deg, #ffffff 35%, var(--cyan) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            margin-bottom: 6px;
+        }
+
+        .subtitle {
+            color: var(--muted);
+            font-size: 0.94rem;
+            line-height: 1.55;
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: 1.15fr 0.85fr;
+            gap: 20px;
+        }
+
+        @media (max-width: 860px) {
+            .grid { grid-template-columns: 1fr; }
+        }
+
+        .section-title {
+            font-size: 1.08rem;
+            font-weight: 700;
+            margin-bottom: 14px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .field {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            margin-bottom: 14px;
+        }
+
+        label {
+            font-size: 0.78rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--muted);
+        }
+
+        input, textarea, select {
+            width: 100%;
+            background: var(--bg-input);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: 10px;
+            color: var(--text);
+            padding: 11px 13px;
+            font-size: 0.94rem;
+            font-family: inherit;
+            outline: none;
+            transition: border-color 0.2s, box-shadow 0.2s;
+        }
+
+        input:focus, textarea:focus, select:focus {
+            border-color: var(--cyan);
+            box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.25);
+        }
+
+        textarea {
+            resize: vertical;
+            min-height: 82px;
+            line-height: 1.5;
+        }
+
+        .chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 7px;
+            margin-top: 4px;
+        }
+
+        .chip {
+            border: 1px solid rgba(0, 229, 255, 0.28);
+            background: rgba(0, 229, 255, 0.07);
+            color: var(--cyan);
+            border-radius: 999px;
+            padding: 6px 11px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+        .chip:hover { background: rgba(0, 229, 255, 0.18); }
+
+        .row-2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+        }
+
+        .slider-head {
+            display: flex;
+            justify-content: space-between;
+            font-size: 0.8rem;
+            color: var(--muted);
+        }
+        .slider-val {
+            font-family: var(--mono);
+            color: var(--cyan);
+            font-weight: 700;
+        }
+
+        input[type="range"] {
+            padding: 0;
+            accent-color: var(--cyan);
+            border: none;
+            background: transparent;
+            cursor: pointer;
+        }
+
+        .btn-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 4px;
+        }
+
+        button.btn {
+            border: none;
+            border-radius: 10px;
+            padding: 11px 16px;
+            font-size: 0.92rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: transform 0.15s, opacity 0.15s, background 0.15s;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 7px;
+        }
+        button.btn:active { transform: scale(0.98); }
+        button.btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+        .btn-primary {
+            background: linear-gradient(135deg, #00d9f5, #2563eb);
+            color: #fff;
+            flex: 1;
+        }
+        .btn-secondary {
+            background: rgba(255, 255, 255, 0.08);
+            color: var(--text);
+            border: 1px solid rgba(255, 255, 255, 0.16);
+        }
+        .btn-outline {
+            background: transparent;
+            color: var(--cyan);
+            border: 1px solid var(--border);
+        }
+        .btn-outline:hover { background: var(--cyan-soft); }
+
+        .status-box {
+            margin-top: 12px;
+            padding: 11px 13px;
+            border-radius: 10px;
+            font-size: 0.85rem;
+            line-height: 1.45;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            background: rgba(0, 0, 0, 0.3);
+            color: var(--muted);
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .status-box.ok { border-color: rgba(16, 185, 129, 0.4); color: #a7f3d0; }
+        .status-box.err { border-color: rgba(244, 63, 94, 0.4); color: #fecdd3; }
+
+        audio {
+            width: 100%;
+            margin-top: 12px;
+            border-radius: 10px;
+        }
+
+        .key-pill {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            background: var(--bg-input);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 10px 12px;
+            font-family: var(--mono);
+            font-size: 0.82rem;
+            color: var(--cyan);
+            word-break: break-all;
+        }
+
+        .hint {
+            font-size: 0.82rem;
+            color: var(--muted);
+            line-height: 1.5;
+            margin-top: 8px;
+            padding: 10px 12px;
+            border-radius: 10px;
+            border: 1px dashed rgba(245, 158, 11, 0.4);
+            background: rgba(245, 158, 11, 0.06);
+        }
+
+        .steps {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+            gap: 12px;
+        }
+
+        .step {
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            border-radius: 12px;
+            padding: 14px;
+            font-size: 0.86rem;
+            line-height: 1.5;
+            color: var(--muted);
+        }
+        .step strong {
+            display: block;
+            color: var(--text);
+            margin-bottom: 4px;
+            font-size: 0.92rem;
+        }
+
+        .tabs {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-bottom: 12px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+            padding-bottom: 10px;
+        }
+
+        .tab-btn {
+            background: transparent;
+            border: 1px solid transparent;
+            color: var(--muted);
+            padding: 7px 12px;
+            border-radius: 8px;
+            font-size: 0.84rem;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .tab-btn.active {
+            color: var(--cyan);
+            background: var(--cyan-soft);
+            border-color: var(--border);
+        }
+
+        pre {
+            background: #04070c;
+            border: 1px solid rgba(255, 255, 255, 0.09);
+            border-radius: 12px;
+            padding: 14px;
+            overflow-x: auto;
+            font-family: var(--mono);
+            font-size: 0.8rem;
+            line-height: 1.5;
+            color: #e2ecf8;
+            max-height: 410px;
+        }
+
+        .toast {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            background: var(--emerald);
+            color: #03150e;
+            font-weight: 800;
+            padding: 10px 16px;
+            border-radius: 10px;
+            opacity: 0;
+            transform: translateY(10px);
+            transition: all 0.25s;
+            pointer-events: none;
+            z-index: 999;
+        }
+        .toast.show { opacity: 1; transform: translateY(0); }
+    </style>
+</head>
+<body>
+<div class="container">
+    <header>
+        <div class="header-top">
+            <span class="badge" id="serverBadge"><span class="dot"></span><span id="serverBadgeText">Not Connected</span></span>
+            <span style="font-size: 0.82rem; color: var(--muted); font-family: var(--mono);">maya-research/maya1 • hubertsiuzdak/snac_24khz • 24kHz WAV</span>
+        </div>
+        <h1>Maya-1 Neural Voice Studio & API Portal</h1>
+        <p class="subtitle">
+            আপনার দেওয়া আসল <strong>Maya-1 (PyTorch + SNAC 24kHz)</strong> কোড দিয়ে সাজানো ওয়েবসাইট ও API পোর্টাল।
+            এখানে Voice Description, Emotion Tags (<code>&lt;laugh_harder&gt;</code>, <code>&lt;whisper&gt;</code>), ও স্যাম্পলিং সেট করে সরাসরি আপনার হোস্ট করা Maya-1 API টেস্ট করুন এবং <strong>TURFA AI</strong> অ্যাপে কানেক্ট করুন।
+        </p>
+    </header>
+
+    <div class="grid">
+        <!-- Left: Live Synthesis Studio -->
+        <section class="card">
+            <div class="section-title">
+                <span>Live Maya-1 Voice Generator</span>
+                <span style="font-size:0.78rem; color:var(--cyan); font-family:var(--mono);">POST /tts</span>
+            </div>
+
+            <div class="field">
+                <label for="descInput">Voice Description (&lt;description="..."&gt;)</label>
+                <textarea id="descInput">Realistic male voice in the 30s age with american accent. Normal pitch, warm timbre, conversational pacing.</textarea>
+                <div class="chips">
+                    <button type="button" class="chip" data-desc="Realistic male voice in the 30s age with american accent. Normal pitch, warm timbre, conversational pacing.">Male 30s Warm</button>
+                    <button type="button" class="chip" data-desc="Sweet young female voice in the 20s with gentle warmth, clear articulation, and expressive emotional tone.">Female Warm (Tarini)</button>
+                    <button type="button" class="chip" data-desc="Realistic female voice in the 20s with warm, soft timbre, calm and natural conversational pacing.">Calm Soft (Maya)</button>
+                    <button type="button" class="chip" data-desc="Modern confident female voice in the late 20s, crisp pitch, friendly and clear pacing.">Clear Host (Ananya)</button>
+                </div>
+            </div>
+
+            <div class="field">
+                <label for="textInput">Speech Text (Emotion tags সহ)</label>
+                <textarea id="textInput">Hello! This is Maya1 &lt;laugh_harder&gt; the best open source voice AI model with emotions.</textarea>
+                <div class="chips">
+                    <button type="button" class="chip" data-tag="<laugh>">+ &lt;laugh&gt;</button>
+                    <button type="button" class="chip" data-tag="<laugh_harder>">+ &lt;laugh_harder&gt;</button>
+                    <button type="button" class="chip" data-tag="<chuckle>">+ &lt;chuckle&gt;</button>
+                    <button type="button" class="chip" data-tag="<sigh>">+ &lt;sigh&gt;</button>
+                    <button type="button" class="chip" data-tag="<whisper>">+ &lt;whisper&gt;</button>
+                    <button type="button" class="chip" data-tag="<gasp>">+ &lt;gasp&gt;</button>
+                </div>
+            </div>
+
+            <div class="row-2">
+                <div class="field">
+                    <div class="slider-head"><span>temperature</span><span class="slider-val" id="tempVal">0.40</span></div>
+                    <input type="range" id="tempRange" min="0.1" max="1.2" step="0.05" value="0.4">
+                </div>
+                <div class="field">
+                    <div class="slider-head"><span>top_p</span><span class="slider-val" id="topPVal">0.90</span></div>
+                    <input type="range" id="topPRange" min="0.3" max="1.0" step="0.05" value="0.9">
+                </div>
+            </div>
+
+            <div class="row-2">
+                <div class="field">
+                    <div class="slider-head"><span>repetition_penalty</span><span class="slider-val" id="repVal">1.10</span></div>
+                    <input type="range" id="repRange" min="1.0" max="1.4" step="0.02" value="1.1">
+                </div>
+                <div class="field">
+                    <div class="slider-head"><span>max_new_tokens</span><span class="slider-val" id="tokVal">2048</span></div>
+                    <input type="range" id="tokRange" min="256" max="4096" step="128" value="2048">
+                </div>
+            </div>
+
+            <div class="field" style="flex-direction:row; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px;">
+                <label for="streamToggle" style="margin:0; cursor:pointer; display:flex; align-items:center; gap:8px; text-transform:none; letter-spacing:0; font-size:0.86rem; color:var(--text);">
+                    <input type="checkbox" id="streamToggle" checked style="width:auto; accent-color:var(--cyan);">
+                    <span>Low-Latency Chunked Streaming (<code>POST /tts/stream</code> — 1–3s TTFA)</span>
+                </label>
+            </div>
+
+            <div class="btn-row">
+                <button type="button" class="btn btn-primary" id="generateBtn">Stream / Generate Maya-1</button>
+                <button type="button" class="btn btn-secondary" id="stopStreamBtn" style="display:none;">Stop</button>
+                <a class="btn btn-outline" id="downloadLink" download="maya1_output.wav" style="display:none; text-decoration:none;">Download WAV</a>
+            </div>
+
+            <audio id="audioPlayer" controls style="display:none;"></audio>
+            <div class="status-box" id="genStatus">সার্ভার URL ও API Key ডানপাশে দিয়ে "Test /health" চাপুন, তারপর "Stream / Generate Maya-1" চালান।</div>
+        </section>
+
+        <!-- Right: API Server Connection & Key Generator -->
+        <section class="card">
+            <div class="section-title">
+                <span>API Connection & TURFA Config</span>
+            </div>
+
+            <div class="field">
+                <label for="serverUrlInput">Hosted Maya-1 Server URL</label>
+                <input type="url" id="serverUrlInput" placeholder="https://your-maya1-server.example.com">
+            </div>
+
+            <div class="field">
+                <label for="apiKeyInput">MAYA_API_KEY (Bearer Token)</label>
+                <input type="password" id="apiKeyInput" placeholder="সার্ভারে সেট করা API Key দিন" autocomplete="off">
+            </div>
+
+            <div class="btn-row">
+                <button type="button" class="btn btn-primary" id="healthBtn">Test /health</button>
+                <button type="button" class="btn btn-secondary" id="toggleKeyBtn">Show/Hide</button>
+            </div>
+
+            <div class="status-box" id="healthStatus">এখনও কোনো সার্ভার টেস্ট করা হয়নি।</div>
+
+            <div style="height:1px; background:rgba(255,255,255,0.08); margin:18px 0;"></div>
+
+            <div class="field">
+                <label>Generate Secure Key for Server (.env / Docker)</label>
+                <div class="key-pill">
+                    <span id="generatedKeyText">ক্লিক করুন নতুন কী তৈরি করতে</span>
+                    <button type="button" class="btn btn-outline" id="copyKeyBtn" style="padding:6px 10px; font-size:0.76rem;">Copy</button>
+                </div>
+            </div>
+
+            <div class="btn-row">
+                <button type="button" class="btn btn-secondary" id="genKeyBtn" style="flex:1;">Generate Secure Key</button>
+                <button type="button" class="btn btn-outline" id="copyTurfaBtn" style="flex:1;">Copy for TURFA</button>
+            </div>
+
+            <div class="hint">
+                <strong>গুরুত্বপূর্ণ:</strong> <code>maya-research/maya1</code> একটি বড় PyTorch মডেল—এটি চালাতে GPU সার্ভার (RunPod, Hugging Face Spaces GPU, বা লোকাল CUDA পিসি) প্রয়োজন। এই HTML ফাইলটি আপনি যেখানে খুশি হোস্ট করে শুধু GPU সার্ভারের URL বসিয়ে ব্যবহার করতে পারবেন।
+            </div>
+        </section>
+    </div>
+
+    <!-- Step-by-step TURFA connection -->
+    <section class="card">
+        <div class="section-title"><span>TURFA AI অ্যাপে কানেক্ট করার নিয়ম</span></div>
+        <div class="steps">
+            <div class="step">
+                <strong>1. Server Key তৈরি করুন</strong>
+                "Generate Secure Key" দিয়ে একটি নতুন কী তৈরি করে আপনার সার্ভারে <code>MAYA_API_KEY</code> হিসেবে সেট করুন।
+            </div>
+            <div class="step">
+                <strong>2. Python GPU Server চালান</strong>
+                নিচের <code>server.py</code>, <code>requirements.txt</code> ও <code>Dockerfile</code> দিয়ে RunPod / HF Spaces / CUDA সার্ভারে চালু করুন।
+            </div>
+            <div class="step">
+                <strong>3. এখানে Live Test করুন</strong>
+                সার্ভারের HTTPS URL ও API Key বসিয়ে <code>Test /health</code> এবং <code>Generate Maya-1 WAV</code> টেস্ট করে নিন।
+            </div>
+            <div class="step">
+                <strong>4. TURFA AI সেটিংসে বসান</strong>
+                অ্যাপে <strong>Settings → B. Voice Engine → Maya-1 Voice</strong> সিলেক্ট করে <code>/tts</code> URL ও API Key দিয়ে <strong>Save &amp; Activate</strong> করুন।
+            </div>
+        </div>
+    </section>
+
+    <!-- Full Clean Code Tabs -->
+    <section class="card">
+        <div class="section-title">
+            <span>Maya-1 Full Server &amp; Standalone Code</span>
+            <button type="button" class="btn btn-outline" id="copyActiveCodeBtn" style="padding:7px 12px; font-size:0.8rem;">Copy Active Tab</button>
+        </div>
+
+        <div class="tabs">
+            <button type="button" class="tab-btn active" data-tab="tab-server">server.py (FastAPI)</button>
+            <button type="button" class="tab-btn" data-tab="tab-standalone">generate_maya1.py</button>
+            <button type="button" class="tab-btn" data-tab="tab-docker">Dockerfile &amp; reqs</button>
+            <button type="button" class="tab-btn" data-tab="tab-curl">Live cURL</button>
+        </div>
+
+        <pre id="tab-server"><code id="code-server"></code></pre>
+        <pre id="tab-standalone" style="display:none;"><code id="code-standalone"></code></pre>
+        <pre id="tab-docker" style="display:none;"><code id="code-docker"></code></pre>
+        <pre id="tab-curl" style="display:none;"><code id="code-curl"></code></pre>
+    </section>
+</div>
+
+<div class="toast" id="toast">কপি হয়েছে!</div>
+
+<script>
+const STANDALONE_PY = `#!/usr/bin/env python3
+
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from snac import SNAC
+import soundfile as sf
+
+CODE_START_TOKEN_ID = 128257
+CODE_END_TOKEN_ID = 128258
+CODE_TOKEN_OFFSET = 128266
+SNAC_MIN_ID = 128266
+SNAC_MAX_ID = 156937
+SNAC_TOKENS_PER_FRAME = 7
+
+SOH_ID = 128259
+EOH_ID = 128260
+SOA_ID = 128261
+BOS_ID = 128000
+TEXT_EOT_ID = 128009
+
+def build_prompt(tokenizer, description: str, text: str) -> str:
+    """Build formatted prompt for Maya1."""
+    soh_token = tokenizer.decode([SOH_ID])
+    eoh_token = tokenizer.decode([EOH_ID])
+    soa_token = tokenizer.decode([SOA_ID])
+    sos_token = tokenizer.decode([CODE_START_TOKEN_ID])
+    eot_token = tokenizer.decode([TEXT_EOT_ID])
+    bos_token = tokenizer.bos_token or tokenizer.decode([BOS_ID])
+
+    formatted_text = f'<description="{description}"> {text}'
+    return soh_token + bos_token + formatted_text + eot_token + eoh_token + soa_token + sos_token
+
+def extract_snac_codes(token_ids: list) -> list:
+    """Extract SNAC codes from generated tokens."""
+    try:
+        eos_idx = token_ids.index(CODE_END_TOKEN_ID)
+    except ValueError:
+        eos_idx = len(token_ids)
+    return [t for t in token_ids[:eos_idx] if SNAC_MIN_ID <= t <= SNAC_MAX_ID]
+
+def unpack_snac_from_7(snac_tokens: list) -> list:
+    """Unpack 7-token SNAC frames to 3 hierarchical levels."""
+    if snac_tokens and snac_tokens[-1] == CODE_END_TOKEN_ID:
+        snac_tokens = snac_tokens[:-1]
+    frames = len(snac_tokens) // SNAC_TOKENS_PER_FRAME
+    snac_tokens = snac_tokens[:frames * SNAC_TOKENS_PER_FRAME]
+    if frames == 0:
+        return [[], [], []]
+    l1, l2, l3 = [], [], []
+    for i in range(frames):
+        slots = snac_tokens[i * 7:(i + 1) * 7]
+        l1.append((slots[0] - CODE_TOKEN_OFFSET) % 4096)
+        l2.extend([(slots[1] - CODE_TOKEN_OFFSET) % 4096, (slots[4] - CODE_TOKEN_OFFSET) % 4096])
+        l3.extend([
+            (slots[2] - CODE_TOKEN_OFFSET) % 4096,
+            (slots[3] - CODE_TOKEN_OFFSET) % 4096,
+            (slots[5] - CODE_TOKEN_OFFSET) % 4096,
+            (slots[6] - CODE_TOKEN_OFFSET) % 4096,
+        ])
+    return [l1, l2, l3]
+
+def main():
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype = torch.bfloat16 if device == "cuda" else torch.float32
+
+    model = AutoModelForCausalLM.from_pretrained(
+        "maya-research/maya1",
+        torch_dtype=dtype,
+        device_map="auto" if device == "cuda" else None,
+        trust_remote_code=True,
+    )
+    tokenizer = AutoTokenizer.from_pretrained("maya-research/maya1", trust_remote_code=True)
+    snac_model = SNAC.from_pretrained("hubertsiuzdak/snac_24khz").eval().to(device)
+
+    description = "Realistic male voice in the 30s age with american accent. Normal pitch, warm timbre, conversational pacing."
+    text = "Hello! This is Maya1 <laugh_harder> the best open source voice AI model with emotions."
+
+    prompt = build_prompt(tokenizer, description, text)
+    inputs = tokenizer(prompt, return_tensors="pt", add_special_tokens=False)
+    inputs = {k: v.to(device) for k, v in inputs.items()}
+
+    with torch.inference_mode():
+        outputs = model.generate(
+            **inputs,
+            max_new_tokens=2048,
+            min_new_tokens=28,
+            temperature=0.4,
+            top_p=0.9,
+            repetition_penalty=1.1,
+            do_sample=True,
+            eos_token_id=CODE_END_TOKEN_ID,
+            pad_token_id=tokenizer.pad_token_id or tokenizer.eos_token_id,
+        )
+
+    generated_ids = outputs[0, inputs["input_ids"].shape[1]:].tolist()
+    snac_tokens = extract_snac_codes(generated_ids)
+    if len(snac_tokens) < 7:
+        print("Error: Not enough SNAC tokens generated")
+        return
+
+    levels = unpack_snac_from_7(snac_tokens)
+    codes_tensor = [torch.tensor(lvl, dtype=torch.long, device=device).unsqueeze(0) for lvl in levels]
+    with torch.inference_mode():
+        z_q = snac_model.quantizer.from_codes(codes_tensor)
+        audio = snac_model.decoder(z_q)[0, 0].float().cpu().numpy()
+
+    if len(audio) > 2048:
+        audio = audio[2048:]
+
+    sf.write("output.wav", audio, 24000)
+    print(f"Saved output.wav ({len(audio) / 24000:.2f}s)")
+
+if __name__ == "__main__":
+    main()`;
+
+const SERVER_PY = `# Complete FastAPI server is saved in: maya_voice_server/server.py
+# Run with:
+#   pip install -r maya_voice_server/requirements.txt
+#   export MAYA_API_KEY="YOUR_GENERATED_KEY"
+#   python3 maya_voice_server/server.py
+#
+# Endpoints:
+#   GET  /health          -> model load & CUDA status
+#   POST /tts             -> binary 24kHz WAV (or JSON base64 with response_format="json")
+#   POST /synthesize      -> alias for /tts
+#   POST /generate        -> alias for /tts
+#   POST /v1/tts          -> alias for /tts
+#   GET  /                -> serves this index.html if placed beside server.py
+#
+# Request JSON:
+#   {
+#     "text": "Hello! This is Maya1 <laugh_harder>...",
+#     "description": "Realistic male voice in the 30s age...",
+#     "voice": "tarini",
+#     "emotion": "happy",
+#     "temperature": 0.4,
+#     "top_p": 0.9,
+#     "repetition_penalty": 1.1,
+#     "max_new_tokens": 2048,
+#     "response_format": "wav"
+#   }`;
+
+const DOCKER_TXT = `# requirements.txt
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.7.0
+torch>=2.3.0
+transformers>=4.46.0
+accelerate>=0.34.0
+snac>=1.2.1
+soundfile>=0.12.1
+numpy>=1.26.0
+
+# Dockerfile (GPU / Hugging Face Spaces / RunPod)
+FROM nvidia/cuda:12.1.1-runtime-ubuntu22.04
+ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PORT=8000
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip libsndfile1 git && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY requirements.txt .
+RUN pip3 install --upgrade pip && pip3 install -r requirements.txt
+COPY server.py generate_maya1.py ./
+EXPOSE 8000
+CMD ["python3", "server.py"]`;
+
+const el = (id) => document.getElementById(id);
+let currentBlobUrl = null;
+let generatedKey = "";
+let activeTabId = "tab-server";
+
+el("code-server").textContent = SERVER_PY;
+el("code-standalone").textContent = STANDALONE_PY;
+el("code-docker").textContent = DOCKER_TXT;
+
+function showToast(msg) {
+    const t = el("toast");
+    t.textContent = msg;
+    t.classList.add("show");
+    setTimeout(() => t.classList.remove("show"), 2200);
+}
+
+function copyText(str, msg) {
+    navigator.clipboard.writeText(str).then(() => showToast(msg || "কপি হয়েছে!"));
+}
+
+function normalizeBaseUrl(raw) {
+    return raw.trim().replace(/\/+$/, "").replace(/\/(tts|synthesize|generate|health|v1\/tts)$/i, "");
+}
+
+function buildCurl() {
+    const base = normalizeBaseUrl(el("serverUrlInput").value) || "https://your-maya1-server.example.com";
+    const key = el("apiKeyInput").value.trim() || "YOUR_MAYA_API_KEY";
+    const payload = JSON.stringify({
+        text: el("textInput").value.trim(),
+        description: el("descInput").value.trim(),
+        temperature: Number(el("tempRange").value),
+        top_p: Number(el("topPRange").value),
+        repetition_penalty: Number(el("repRange").value),
+        max_new_tokens: Number(el("tokRange").value),
+        response_format: "wav"
+    }, null, 2);
+    el("code-curl").textContent =
+`# 1. Health Check
+curl -sS "${base}/health"
+
+# 2. Generate 24kHz WAV Audio
+curl -sS -X POST "${base}/tts" \\
+  -H "Authorization: Bearer ${key}" \\
+  -H "Content-Type: application/json" \\
+  -d '${payload.replace(/'/g, "'\\''")}' \\
+  --output maya1_output.wav`;
+}
+
+// Auto-fill current origin only when served over http(s)
+if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+    el("serverUrlInput").value = window.location.origin;
+}
+buildCurl();
+
+// Slider sync
+[["tempRange","tempVal",2],["topPRange","topPVal",2],["repRange","repVal",2],["tokRange","tokVal",0]].forEach(([r,v,d]) => {
+    el(r).addEventListener("input", () => {
+        el(v).textContent = Number(el(r).value).toFixed(d);
+        buildCurl();
+    });
+});
+["serverUrlInput","apiKeyInput","descInput","textInput"].forEach(id => el(id).addEventListener("input", buildCurl));
+
+// Description preset chips & emotion tag chips
+document.querySelectorAll(".chip[data-desc]").forEach(btn => {
+    btn.addEventListener("click", () => {
+        el("descInput").value = btn.dataset.desc;
+        buildCurl();
+    });
+});
+document.querySelectorAll(".chip[data-tag]").forEach(btn => {
+    btn.addEventListener("click", () => {
+        const ta = el("textInput");
+        const start = ta.selectionStart ?? ta.value.length;
+        const end = ta.selectionEnd ?? ta.value.length;
+        const insert = " " + btn.dataset.tag + " ";
+        ta.value = ta.value.slice(0, start) + insert + ta.value.slice(end);
+        ta.focus();
+        buildCurl();
+    });
+});
+
+// Toggle API key visibility
+el("toggleKeyBtn").addEventListener("click", () => {
+    const inp = el("apiKeyInput");
+    inp.type = inp.type === "password" ? "text" : "password";
+});
+
+// Generate cryptographically secure API key
+el("genKeyBtn").addEventListener("click", () => {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    generatedKey = "maya_sk_" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+    el("generatedKeyText").textContent = generatedKey;
+    el("apiKeyInput").value = generatedKey;
+    buildCurl();
+    showToast("নতুন সিকিউর API Key তৈরি হয়েছে!");
+});
+
+el("copyKeyBtn").addEventListener("click", () => {
+    if (!generatedKey) {
+        showToast("প্রথমে Generate Secure Key চাপুন");
+        return;
+    }
+    copyText(generatedKey, "API Key কপি হয়েছে!");
+});
+
+el("copyTurfaBtn").addEventListener("click", () => {
+    const base = normalizeBaseUrl(el("serverUrlInput").value);
+    const key = el("apiKeyInput").value.trim() || generatedKey;
+    if (!base) {
+        showToast("প্রথমে সার্ভার URL দিন");
+        return;
+    }
+    copyText(`Maya-1 Endpoint URL: ${base}/tts\nMaya API Key: ${key}`, "TURFA AI সেটিংসের জন্য কপি হয়েছে!");
+});
+
+// Tabs
+document.querySelectorAll(".tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+        activeTabId = btn.dataset.tab;
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        ["tab-server","tab-standalone","tab-docker","tab-curl"].forEach(id => {
+            el(id).style.display = id === activeTabId ? "block" : "none";
+        });
+    });
+});
+
+el("copyActiveCodeBtn").addEventListener("click", () => {
+    copyText(el(activeTabId).textContent, "কোড কপি হয়েছে!");
+});
+
+function setBadge(state, text) {
+    const b = el("serverBadge");
+    b.className = "badge" + (state === "ok" ? " ok" : state === "err" ? " err" : "");
+    el("serverBadgeText").textContent = text;
+}
+
+// Live GET /health check
+el("healthBtn").addEventListener("click", async () => {
+    const base = normalizeBaseUrl(el("serverUrlInput").value);
+    const status = el("healthStatus");
+    if (!base) {
+        status.className = "status-box err";
+        status.textContent = "অনুগ্রহ করে আপনার হোস্ট করা Maya-1 সার্ভারের HTTPS/HTTP URL দিন।";
+        return;
+    }
+    status.className = "status-box";
+    status.textContent = `Checking ${base}/health ...`;
+    try {
+        const resp = await fetch(`${base}/health`, { method: "GET" });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`);
+        const ready = Boolean(data.model_loaded);
+        setBadge(ready ? "ok" : "", ready ? "Connected • Model Loaded" : `Online • ${data.status}`);
+        status.className = "status-box ok";
+        status.textContent = JSON.stringify(data, null, 2);
+    } catch (err) {
+        setBadge("err", "Unreachable");
+        status.className = "status-box err";
+        status.textContent = `কানেক্ট করা যায়নি: ${err.message}\n(নিশ্চিত করুন GPU সার্ভার চালু আছে এবং CORS অনুমোদিত।)`;
+    }
+});
+
+// Streaming Web Audio API PCM16 chunk player state
+let activeAbort = null;
+let streamAudioCtx = null;
+let activeSources = [];
+
+function stopActivePlayback() {
+    if (activeAbort) {
+        activeAbort.abort();
+        activeAbort = null;
+    }
+    activeSources.forEach(src => {
+        try { src.stop(); } catch (_) {}
+    });
+    activeSources = [];
+    if (streamAudioCtx) {
+        try { streamAudioCtx.close(); } catch (_) {}
+        streamAudioCtx = null;
+    }
+    el("stopStreamBtn").style.display = "none";
+}
+
+function buildWavBlobFromPcmChunks(pcmChunks, sampleRate) {
+    const totalBytes = pcmChunks.reduce((sum, c) => sum + c.byteLength, 0);
+    const wavBuffer = new ArrayBuffer(44 + totalBytes);
+    const view = new DataView(wavBuffer);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + totalBytes, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, totalBytes, true);
+    const out = new Uint8Array(wavBuffer, 44);
+    let offset = 0;
+    for (const chunk of pcmChunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return new Blob([wavBuffer], { type: "audio/wav" });
+}
+
+el("stopStreamBtn").addEventListener("click", () => {
+    stopActivePlayback();
+    el("genStatus").className = "status-box";
+    el("genStatus").textContent = "স্ট্রিমিং বন্ধ করা হয়েছে।";
+});
+
+async function runChunkedPcmStream(base, headers, bodyObj, genStatus) {
+    const startedAt = performance.now();
+    const controller = new AbortController();
+    activeAbort = controller;
+    el("stopStreamBtn").style.display = "inline-flex";
+
+    const resp = await fetch(`${base}/tts/stream`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(bodyObj),
+        signal: controller.signal
+    });
+    if (!resp.ok) {
+        const errTxt = await resp.text();
+        throw new Error(`HTTP ${resp.status}: ${errTxt}`);
+    }
+    if (!resp.body) {
+        throw new Error("Streaming body unavailable in this browser.");
+    }
+
+    const sampleRate = Number(resp.headers.get("X-Sample-Rate")) || 24000;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    streamAudioCtx = new AudioCtx({ sampleRate });
+    if (streamAudioCtx.state === "suspended") {
+        await streamAudioCtx.resume();
+    }
+
+    const reader = resp.body.getReader();
+    let carryByte = null;
+    let nextStartTime = streamAudioCtx.currentTime + 0.08;
+    let firstAudioMs = null;
+    let chunkCount = 0;
+    let totalSamples = 0;
+    const rawPcmChunks = [];
+
+    while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        let combined = value;
+        if (carryByte !== null) {
+            combined = new Uint8Array(value.byteLength + 1);
+            combined[0] = carryByte;
+            combined.set(value, 1);
+            carryByte = null;
+        }
+        if (combined.byteLength % 2 === 1) {
+            carryByte = combined[combined.byteLength - 1];
+            combined = combined.subarray(0, combined.byteLength - 1);
+        }
+        if (combined.byteLength === 0) continue;
+
+        const alignedCopy = new Uint8Array(combined.byteLength);
+        alignedCopy.set(combined);
+        rawPcmChunks.push(alignedCopy);
+
+        const int16 = new Int16Array(alignedCopy.buffer);
+        const float32 = new Float32Array(int16.length);
+        for (let i = 0; i < int16.length; i++) {
+            float32[i] = int16[i] / 32768.0;
+        }
+
+        const audioBuf = streamAudioCtx.createBuffer(1, float32.length, sampleRate);
+        audioBuf.getChannelData(0).set(float32);
+
+        const src = streamAudioCtx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(streamAudioCtx.destination);
+        const startAt = Math.max(nextStartTime, streamAudioCtx.currentTime + 0.02);
+        src.start(startAt);
+        nextStartTime = startAt + audioBuf.duration;
+        activeSources.push(src);
+
+        chunkCount += 1;
+        totalSamples += float32.length;
+        if (firstAudioMs === null) {
+            firstAudioMs = Math.round(performance.now() - startedAt);
+            setBadge("ok", `Streaming • TTFA ${firstAudioMs}ms`);
+        }
+        const sec = (totalSamples / sampleRate).toFixed(2);
+        genStatus.className = "status-box ok";
+        genStatus.textContent = `▶ লাইভ স্ট্রিমিং চলছে... TTFA: ${firstAudioMs}ms • Chunks: ${chunkCount} • Buffered: ${sec}s`;
+    }
+
+    if (rawPcmChunks.length === 0) {
+        throw new Error("সার্ভার থেকে কোনো অডিও চাঙ্ক পাওয়া যায়নি।");
+    }
+
+    const wavBlob = buildWavBlobFromPcmChunks(rawPcmChunks, sampleRate);
+    if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+    currentBlobUrl = URL.createObjectURL(wavBlob);
+    const dl = el("downloadLink");
+    dl.href = currentBlobUrl;
+    dl.style.display = "inline-flex";
+    const player = el("audioPlayer");
+    player.src = currentBlobUrl;
+    player.style.display = "block";
+
+    const totalSec = (totalSamples / sampleRate).toFixed(2);
+    genStatus.className = "status-box ok";
+    genStatus.textContent = `✓ স্ট্রিমিং সম্পন্ন! TTFA: ${firstAudioMs}ms • Chunks: ${chunkCount} • Total: ${totalSec}s`;
+    el("stopStreamBtn").style.display = "none";
+    activeAbort = null;
+}
+
+// Live POST /tts/stream (or fallback buffered POST /tts)
+el("generateBtn").addEventListener("click", async () => {
+    const base = normalizeBaseUrl(el("serverUrlInput").value);
+    const key = el("apiKeyInput").value.trim();
+    const text = el("textInput").value.trim();
+    const description = el("descInput").value.trim();
+    const useStream = el("streamToggle").checked;
+    const genStatus = el("genStatus");
+    const btn = el("generateBtn");
+
+    if (!base) {
+        genStatus.className = "status-box err";
+        genStatus.textContent = "প্রথমে ডানপাশে আপনার Maya-1 GPU সার্ভারের URL বসান।";
+        return;
+    }
+    if (!text) {
+        genStatus.className = "status-box err";
+        genStatus.textContent = "টেক্সট লিখুন।";
+        return;
+    }
+
+    stopActivePlayback();
+    btn.disabled = true;
+    btn.textContent = useStream ? "Streaming..." : "Generating...";
+    genStatus.className = "status-box";
+    genStatus.textContent = useStream
+        ? "Maya-1 chunked PCM16 stream শুরু হচ্ছে..."
+        : "Maya-1 + SNAC 24kHz দিয়ে WAV তৈরি হচ্ছে...";
+
+    const headers = { "Content-Type": "application/json" };
+    if (key) {
+        headers["Authorization"] = `Bearer ${key}`;
+        headers["X-API-Key"] = key;
+    }
+    const bodyObj = {
+        text,
+        description,
+        temperature: Number(el("tempRange").value),
+        top_p: Number(el("topPRange").value),
+        repetition_penalty: Number(el("repRange").value),
+        max_new_tokens: Number(el("tokRange").value),
+        response_format: "wav"
+    };
+
+    try {
+        if (useStream) {
+            await runChunkedPcmStream(base, headers, bodyObj, genStatus);
+        } else {
+            const resp = await fetch(`${base}/tts`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify(bodyObj)
+            });
+            if (!resp.ok) {
+                const errTxt = await resp.text();
+                throw new Error(`HTTP ${resp.status}: ${errTxt}`);
+            }
+            const blob = await resp.blob();
+            if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+            currentBlobUrl = URL.createObjectURL(blob);
+
+            const player = el("audioPlayer");
+            player.src = currentBlobUrl;
+            player.style.display = "block";
+            player.play().catch(() => {});
+
+            const dl = el("downloadLink");
+            dl.href = currentBlobUrl;
+            dl.style.display = "inline-flex";
+
+            const dur = resp.headers.get("X-Duration-Sec") || "?";
+            const frames = resp.headers.get("X-Frames") || "?";
+            setBadge("ok", "Connected • Active");
+            genStatus.className = "status-box ok";
+            genStatus.textContent = `✓ সফলভাবে 24kHz WAV তৈরি হয়েছে! (Duration: ${dur}s, SNAC Frames: ${frames})`;
+        }
+    } catch (err) {
+        if (err.name === "AbortError") return;
+        genStatus.className = "status-box err";
+        genStatus.textContent = `অডিও তৈরি ব্যর্থ: ${err.message}`;
+        el("stopStreamBtn").style.display = "none";
+    } finally {
+        btn.disabled = false;
+        btn.textContent = "Stream / Generate Maya-1";
+    }
+});
+</script>
+</body>
+</html>
