@@ -263,6 +263,11 @@ class ArfinRuntimeContainer private constructor(appContext: Context) {
             credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY)
         )
         val elevenBackupKey = credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY).trim()
+        val elevenExtraKeys = credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_EXTRA_KEYS)
+            .split('\n', ',')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
         val geminiKey = credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)
         val maya1Key = credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY)
         voiceManager.speak(
@@ -271,6 +276,7 @@ class ArfinRuntimeContainer private constructor(appContext: Context) {
             activeClonedVoice = activeClone,
             elevenLabsApiKey = elevenKey,
             elevenLabsBackupApiKey = elevenBackupKey,
+            elevenLabsExtraKeys = elevenExtraKeys,
             customGeminiApiKey = customGeminiKeyCompat(geminiKey),
             maya1ApiKey = maya1Key,
             cartesiaApiKey = cartesiaKey,

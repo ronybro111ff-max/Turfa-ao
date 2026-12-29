@@ -141,9 +141,11 @@ class ArfinVoiceManager(
     private var currentCustomGeminiKey: String = ""
     private var currentElevenLabsKey: String = ""
     private var currentElevenLabsBackupKey: String = ""
+    private var currentElevenLabsExtraKeys: List<String> = emptyList()
     private var currentCartesiaKey: String = ""
     private var currentMaya1Key: String = ""
     private val providerCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<VoiceProviderId, Long>()
+    private val extraKeyCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private var rmsSamples = mutableListOf<Float>()
 
     // Gemini Live-style pipelined sentence TTS queue (prefetches next sentence while current sentence plays)
@@ -260,12 +262,14 @@ class ArfinVoiceManager(
     fun updateVoiceApiKeys(
         elevenLabsApiKey: String = currentElevenLabsKey,
         elevenLabsBackupApiKey: String = currentElevenLabsBackupKey,
+        elevenLabsExtraKeys: List<String> = currentElevenLabsExtraKeys,
         cartesiaApiKey: String = currentCartesiaKey,
         maya1ApiKey: String = currentMaya1Key,
         customGeminiApiKey: String = currentCustomGeminiKey
     ) {
         currentElevenLabsKey = elevenLabsApiKey.trim()
         currentElevenLabsBackupKey = elevenLabsBackupApiKey.trim()
+        currentElevenLabsExtraKeys = elevenLabsExtraKeys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         currentCartesiaKey = cartesiaApiKey.trim()
         currentMaya1Key = maya1ApiKey.trim()
         if (customGeminiApiKey.isNotBlank()) currentCustomGeminiKey = customGeminiApiKey.trim()
@@ -273,6 +277,7 @@ class ArfinVoiceManager(
 
     fun resetProviderCooldowns() {
         providerCooldownUntilMs.clear()
+        extraKeyCooldownUntilMs.clear()
     }
 
     fun speak(
@@ -284,6 +289,7 @@ class ArfinVoiceManager(
         maya1ApiKey: String = "",
         cartesiaApiKey: String = "",
         elevenLabsBackupApiKey: String = "",
+        elevenLabsExtraKeys: List<String> = currentElevenLabsExtraKeys,
         onDone: (() -> Unit)? = null
     ) {
         currentSettings = settings
@@ -291,6 +297,7 @@ class ArfinVoiceManager(
         currentCustomGeminiKey = customGeminiApiKey
         currentElevenLabsKey = elevenLabsApiKey.trim()
         currentElevenLabsBackupKey = elevenLabsBackupApiKey.trim()
+        currentElevenLabsExtraKeys = elevenLabsExtraKeys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         currentCartesiaKey = cartesiaApiKey.trim()
         currentMaya1Key = maya1ApiKey.trim()
         onSpeechFinishedCallback = onDone
@@ -317,11 +324,14 @@ class ArfinVoiceManager(
         }
 
         val normalizedEngine = normalizeVoiceEngine(settings.voiceEngine)
+        val cleanExtraElevenKeys = currentElevenLabsExtraKeys
+            .filter { it.isNotBlank() && it != elevenLabsApiKey.trim() && it != elevenLabsBackupApiKey.trim() }
         val hasCartesia = cartesiaApiKey.isNotBlank() && voiceCloneEngine != null
         val hasElevenPrimary = elevenLabsApiKey.isNotBlank() && voiceCloneEngine != null
-        val hasElevenBackup = elevenLabsBackupApiKey.isNotBlank() &&
-            elevenLabsBackupApiKey.trim() != elevenLabsApiKey.trim() &&
-            voiceCloneEngine != null
+        val hasElevenBackup = voiceCloneEngine != null && (
+            (elevenLabsBackupApiKey.isNotBlank() && elevenLabsBackupApiKey.trim() != elevenLabsApiKey.trim()) ||
+                cleanExtraElevenKeys.isNotEmpty()
+            )
         val hasMaya1 = settings.maya1BackendUrl.isNotBlank()
         val activeClone = activeClonedVoice?.takeIf { settings.clonedVoiceEnabled }
 
@@ -499,15 +509,14 @@ class ArfinVoiceManager(
                         _lastError.value = null
                         playAudioFile(outFile, settings, deleteAfterPlay = true, onDone = onDone)
                     }
-                    VoiceProviderId.ELEVENLABS_PRIMARY, VoiceProviderId.ELEVENLABS_BACKUP -> {
+                    VoiceProviderId.ELEVENLABS_PRIMARY -> {
                         val engine = voiceCloneEngine ?: throw IllegalStateException("Voice engine unavailable")
-                        val keyToUse = if (provider == VoiceProviderId.ELEVENLABS_BACKUP) elevenLabsBackupApiKey else elevenLabsApiKey
                         val baseLabel = provider.displayLabel
                         _voiceState.value = VoiceState.PROCESSING
                         _activeEngineUsed.value = "$baseLabel$autoSuffix"
                         val outFile = File(context.cacheDir, "el_tts_${System.currentTimeMillis()}.mp3")
                         engine.synthesizeWithElevenLabs(
-                            apiKey = keyToUse,
+                            apiKey = elevenLabsApiKey,
                             voiceId = settings.elevenLabsVoiceId.ifBlank { VoiceCloneEngine.DEFAULT_ELEVENLABS_VOICE_ID },
                             text = cleanText,
                             outFile = outFile,
@@ -516,6 +525,57 @@ class ArfinVoiceManager(
                         providerCooldownUntilMs.remove(provider)
                         _lastError.value = null
                         playAudioFile(outFile, settings, deleteAfterPlay = true, onDone = onDone)
+                    }
+                    VoiceProviderId.ELEVENLABS_BACKUP -> {
+                        val engine = voiceCloneEngine ?: throw IllegalStateException("Voice engine unavailable")
+                        val backupCandidates = buildList {
+                            val b = elevenLabsBackupApiKey.trim()
+                            if (b.isNotBlank() && b != elevenLabsApiKey.trim()) add(b)
+                            currentElevenLabsExtraKeys.forEach { extra ->
+                                val c = extra.trim()
+                                if (c.isNotBlank() && c != elevenLabsApiKey.trim() && c !in this) add(c)
+                            }
+                        }
+                        val now = System.currentTimeMillis()
+                        val orderedKeys = backupCandidates.sortedBy { k ->
+                            val until = extraKeyCooldownUntilMs[k] ?: 0L
+                            if (until > now) 1 else 0
+                        }
+                        var playedBackup = false
+                        var backupErr: Throwable? = null
+                        for ((bIdx, candidateKey) in orderedKeys.withIndex()) {
+                            val suffix = if (bIdx > 0) " (Auto-switched)" else autoSuffix
+                            val keyLabel = if (bIdx == 0) provider.displayLabel else "ElevenLabs #${bIdx + 2}"
+                            _voiceState.value = VoiceState.PROCESSING
+                            _activeEngineUsed.value = "$keyLabel$suffix"
+                            val outFile = File(context.cacheDir, "el_tts_${System.currentTimeMillis()}.mp3")
+                            try {
+                                engine.synthesizeWithElevenLabs(
+                                    apiKey = candidateKey,
+                                    voiceId = settings.elevenLabsVoiceId.ifBlank { VoiceCloneEngine.DEFAULT_ELEVENLABS_VOICE_ID },
+                                    text = cleanText,
+                                    outFile = outFile,
+                                    speed = settings.voiceSpeed
+                                )
+                                extraKeyCooldownUntilMs.remove(candidateKey)
+                                providerCooldownUntilMs.remove(provider)
+                                _lastError.value = null
+                                playedBackup = playAudioFile(outFile, settings, deleteAfterPlay = true, onDone = onDone)
+                                if (playedBackup) break
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                backupErr = e
+                                val errMsg = e.localizedMessage ?: e.message.orEmpty()
+                                val cdMs = if (isVoiceQuotaOrLimitError(errMsg)) 180_000L else 45_000L
+                                extraKeyCooldownUntilMs[candidateKey] = System.currentTimeMillis() + cdMs
+                                Log.w(TAG, "Backup voice key #${bIdx + 2} failed ($errMsg), trying next...")
+                            }
+                        }
+                        if (!playedBackup) {
+                            throw backupErr ?: IllegalStateException("Backup voice key unavailable")
+                        }
+                        true
                     }
                     VoiceProviderId.GEMINI_NATURAL -> {
                         val played = trySpeakViaGeminiNatural(
@@ -979,9 +1039,10 @@ class ArfinVoiceManager(
                     if (snapshot != null && snapshot.text.isNotBlank()) {
                         val hasCartesia = currentCartesiaKey.isNotBlank() && voiceCloneEngine != null
                         val hasElevenPrimary = currentElevenLabsKey.isNotBlank() && voiceCloneEngine != null
-                        val hasElevenBackup = currentElevenLabsBackupKey.isNotBlank() &&
-                            currentElevenLabsBackupKey.trim() != currentElevenLabsKey.trim() &&
-                            voiceCloneEngine != null
+                        val hasElevenBackup = voiceCloneEngine != null && (
+                            (currentElevenLabsBackupKey.isNotBlank() && currentElevenLabsBackupKey.trim() != currentElevenLabsKey.trim()) ||
+                                currentElevenLabsExtraKeys.any { it.isNotBlank() && it != currentElevenLabsKey.trim() }
+                            )
                         val hasMaya1 = snapshot.settings.maya1BackendUrl.isNotBlank()
                         val externalFallbacks = buildVoiceFailoverOrder(
                             preferredEngine = normalizeVoiceEngine(snapshot.settings.voiceEngine),

@@ -660,6 +660,7 @@ fun MayaAnimatedStartupScreen(
     assistantName: String = "TURFA",
     animationsEnabled: Boolean = true,
     particlesEnabled: Boolean = true,
+    isOnboardingPending: Boolean = true,
     shouldShowApiSetup: () -> Boolean = { false },
     onApiSetupCompleted: () -> Unit = {},
     apiSetupContent: (@Composable (onDone: () -> Unit) -> Unit)? = null,
@@ -726,7 +727,10 @@ fun MayaAnimatedStartupScreen(
         label = "expansion"
     )
 
-    // Slow, calm, cinematic auto-progression so each icon & voice line plays sequentially
+    // Slow, calm, cinematic auto-progression so each icon & voice line completes cleanly
+    val spokenAssistantName = remember(assistantName) {
+        if (assistantName.equals("TURFA", ignoreCase = true)) "তুরফা" else assistantName
+    }
     LaunchedEffect(stage) {
         when (stage) {
             0 -> {
@@ -738,13 +742,13 @@ fun MayaAnimatedStartupScreen(
                 }
             }
             1 -> {
-                onSpeakLine("আলোটা ধীরে ধীরে জেগে উঠছে... একটু অপেক্ষা করো।")
-                delay(5000L)
+                onSpeakLine("আমি আপনার পার্সোনাল অ্যাসিস্ট্যান্ট, $spokenAssistantName।")
+                delay(4500L)
                 stage = 2
             }
             2 -> {
-                onSpeakLine("আমি... জেগে উঠছি। তুমি যা বলবে, আমি সব মনে রাখবো।")
-                delay(7600L)
+                onSpeakLine("আমি আপনার যেকোনো কাজ করতে পারি, যেমন:")
+                delay(4200L)
                 visibleFeatureCount = 0
                 stage = 3
             }
@@ -753,18 +757,21 @@ fun MayaAnimatedStartupScreen(
                     visibleFeatureCount = i + 1
                     activeFeatureLine = orbitVoiceLines[i]
                     if (i == 0) {
-                        onSpeakLine("আমি কল, মেসেজ, ইউটিউব আর অ্যালার্ম সেট করতে পারি।")
-                    } else if (i == 4) {
-                        onSpeakLine("ফোনের সেটিংস, গান আর জরুরি রিমাইন্ডারও আমি সামলে নেবো।")
+                        onSpeakLine("যেমন— অ্যালার্ম সেট করা, কল ও মেসেজ পাঠানো, ইউটিউব, গান চালানো, রিমাইন্ডার এবং ফোনের সব কাজ করতে পারি।")
                     }
-                    delay(1250L)
+                    delay(900L)
                 }
-                delay(1800L)
+                delay(2400L)
                 stage = 4
             }
             4 -> {
-                onPlayWelcomeVoice()
-                delay(4800L)
+                if (isOnboardingPending) {
+                    onSpeakLine("এবার সব প্রশ্নের উত্তর পেতে পরের ধাপে জেমিনি এপিআই কী সেট করুন।")
+                    delay(5000L)
+                } else {
+                    onPlayWelcomeVoice()
+                    delay(4600L)
+                }
                 introFinished = true
             }
         }
@@ -928,23 +935,23 @@ fun MayaAnimatedStartupScreen(
                     when (stage) {
                         1 -> {
                             Text(
-                                text = "আলোটা ধীরে ধীরে জাগছে...",
+                                text = "আমি আপনার পার্সোনাল অ্যাসিস্ট্যান্ট, $spokenAssistantName",
                                 fontSize = 24.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MayaSoftStar,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
                                 textAlign = TextAlign.Center
                             )
                         }
                         2 -> {
                             Text(
-                                text = "আমি... জেগে উঠছি।",
-                                fontSize = 26.sp,
+                                text = "আমি আপনার যেকোনো কাজ করতে পারি, যেমন:",
+                                fontSize = 23.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
                                 textAlign = TextAlign.Center
                             )
                             Text(
-                                text = "তুমি যা বলবে, আমি মনে রাখবো।",
+                                text = "অ্যালার্ম সেট করা, কল, মেসেজ, রিমাইন্ডার ও ফোন কন্ট্রোল",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MayaSoftStar.copy(alpha = 0.9f),
                                 textAlign = TextAlign.Center
@@ -968,6 +975,15 @@ fun MayaAnimatedStartupScreen(
                                 color = Color.White,
                                 textAlign = TextAlign.Center
                             )
+                            if (isOnboardingPending) {
+                                Text(
+                                    text = "সব প্রশ্নের উত্তর পেতে পরের ধাপে জেমিনি এপিআই কী সেট করুন",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MayaElectricCyan,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                             Spacer(modifier = Modifier.height(6.dp))
                             AnimatedVisibility(visible = introFinished, enter = fadeIn(tween(800)) + scaleIn()) {
                                 Button(

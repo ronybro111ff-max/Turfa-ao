@@ -440,7 +440,7 @@ fun CompleteSettingsScreen(
                             }
                             Text(maya1StatusText, style = MaterialTheme.typography.labelMedium, color = maya1Tint, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "আপনার নিজস্ব মায়া-১ সার্ভার URL অথবা অফিশিয়াল ক্লাউড এন্ডপয়েন্ট দিন। ওয়েবসাইট ও এপিআই পোর্টাল ফাইল public/maya_voice_api.html এ সংরক্ষিত আছে।",
+                                "আপনার নিজস্ব API এন্ডপয়েন্ট URL অথবা অফিশিয়াল ক্লাউড এন্ডপয়েন্ট দিন (ঐচ্ছিক)।",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

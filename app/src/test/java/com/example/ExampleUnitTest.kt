@@ -785,4 +785,73 @@ class ExampleUnitTest {
         assertEquals("custom_token_abc", withUrl.maya1BearerToken)
         assertEquals("Maya-1 Voice", withUrl.preferredVoiceEngine)
     }
+
+    @Test
+    fun `gemini reply helpers prioritize working model filter thoughts and extract clean errors`() {
+        assertEquals("gemini-4-hydrogen", com.example.ai.resolveFallbackChatModel("gemini-3.5-flash-lite"))
+        assertEquals("gemini-3.5-flash-lite", com.example.ai.resolveFallbackChatModel("gemini-4-hydrogen"))
+        assertEquals("gemini-3.5-flash-lite", com.example.ai.resolveFallbackChatModel("gemini-3.8-flash"))
+
+        assertEquals(
+            listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"),
+            com.example.ai.buildCustomGeminiModelCandidates(preferred = "gemini-3.8-flash", cachedWorking = null)
+        )
+        assertEquals(
+            listOf("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash"),
+            com.example.ai.buildCustomGeminiModelCandidates(preferred = "gemini-4-hydrogen", cachedWorking = "gemini-3.5-flash-lite")
+        )
+
+        assertEquals(
+            "হ্যালো বন্ধু! আমি একদম ভালো আছি।",
+            com.example.ai.joinNonThoughtParts(
+                listOf(
+                    "Internal reasoning step..." to true,
+                    "হ্যালো বন্ধু! " to false,
+                    "আমি একদম ভালো আছি।" to false
+                )
+            )
+        )
+        assertEquals("", com.example.ai.joinNonThoughtParts(listOf("Hidden thought" to true)))
+        assertEquals("", com.example.ai.parseCustomGeminiReplyText("{invalid json"))
+        assertEquals("HTTP 503", com.example.ai.extractGoogleRestErrorMessage("", 503))
+    }
+
+    @Test
+    fun `voiceover-only router isolates gemini keys and preserves 5 elevenlabs voice keys`() {
+        val fiveElevenKeys = com.example.core.SmartApiKeyRouter.routeVoiceoverApiKeys(
+            listOf(
+                "sk_eleven_1111",
+                "sk_eleven_2222",
+                "sk_eleven_3333",
+                "sk_eleven_4444",
+                "sk_eleven_5555"
+            )
+        )
+        assertEquals("", fiveElevenKeys.geminiKey)
+        assertEquals("sk_eleven_1111", fiveElevenKeys.elevenLabsPrimaryKey)
+        assertEquals("sk_eleven_2222", fiveElevenKeys.elevenLabsBackupKey)
+        assertEquals(listOf("sk_eleven_3333", "sk_eleven_4444", "sk_eleven_5555"), fiveElevenKeys.elevenLabsExtraKeys)
+        assertTrue(fiveElevenKeys.hasAnyVoiceoverConfigured)
+        assertEquals("ElevenLabs", fiveElevenKeys.preferredVoiceEngine)
+        assertEquals(5, fiveElevenKeys.totalProvided)
+
+        // Gemini key pasted into voiceover boxes is ignored and never stored into geminiKey
+        val geminiIgnored = com.example.core.SmartApiKeyRouter.routeVoiceoverApiKeys(
+            listOf(
+                "AIzaSyAccidentallyPastedGeminiKey123456",
+                "sk_car_cartesia_999"
+            )
+        )
+        assertEquals("", geminiIgnored.geminiKey)
+        assertEquals("sk_car_cartesia_999", geminiIgnored.cartesiaKey)
+        assertTrue(geminiIgnored.hasAnyVoiceoverConfigured)
+        assertEquals(1, geminiIgnored.totalProvided)
+
+        val onlyGeminiIgnored = com.example.core.SmartApiKeyRouter.routeVoiceoverApiKeys(
+            listOf("AIzaSyAccidentallyPastedGeminiKey123456")
+        )
+        assertEquals("", onlyGeminiIgnored.geminiKey)
+        assertFalse(onlyGeminiIgnored.hasAnyVoiceoverConfigured)
+        assertEquals(0, onlyGeminiIgnored.totalProvided)
+    }
 }

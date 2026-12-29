@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -64,7 +66,7 @@ fun GenericApiKeySetupScreen(
     onDone: () -> Unit
 ) {
     val context = LocalContext.current
-    val initialSlots = remember { mainViewModel.getSavedApiKeySlots(count = 5) }
+    val initialSlots = remember { mainViewModel.getSavedVoiceoverApiKeySlots(count = 5) }
     val keyInputs = remember {
         mutableStateListOf(
             initialSlots[0],
@@ -120,7 +122,7 @@ fun GenericApiKeySetupScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = stepLabel ?: "এপিআই কী সেট করুন",
+                    text = stepLabel ?: "ভয়েসওভার এপিআই সেটআপ",
                     style = MaterialTheme.typography.labelLarge,
                     color = com.example.ui.theme.MayaElectricCyan,
                     fontWeight = FontWeight.Bold
@@ -153,7 +155,7 @@ fun GenericApiKeySetupScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Default.Key,
+                                Icons.Default.RecordVoiceOver,
                                 contentDescription = "এপিআই কী",
                                 tint = com.example.ui.theme.MayaElectricCyan
                             )
@@ -166,7 +168,7 @@ fun GenericApiKeySetupScreen(
                                 color = Color.White
                             )
                             Text(
-                                text = "যেকোনো API Key দিন — নিজে থেকেই চিনে নেবে",
+                                text = "ভয়েসওভারের জন্য API Key দিন — একটির লিমিট শেষ হলে পরেরটি অটো চলবে",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = com.example.ui.theme.MayaElectricCyan
                             )
@@ -243,7 +245,7 @@ fun GenericApiKeySetupScreen(
 
             Button(
                 onClick = {
-                    mainViewModel.saveAutoDetectedApiKeys(keyInputs.toList())
+                    mainViewModel.saveVoiceoverApiKeys(keyInputs.toList())
                     onDone()
                 },
                 shape = RoundedCornerShape(22.dp),
@@ -267,6 +269,342 @@ fun GenericApiKeySetupScreen(
 }
 
 @Composable
+fun GeminiApiKeySetupScreen(
+    mainViewModel: ArfinMainViewModel,
+    stepLabel: String = "Step 1 of 2 • Gemini API Key",
+    onDone: () -> Unit
+) {
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
+    var aiApiKey by remember { mutableStateOf(mainViewModel.getSavedCustomGeminiApiKey()) }
+    var showKeyPlain by remember { mutableStateOf(false) }
+    var isTesting by remember { mutableStateOf(false) }
+    var testSuccessMsg by remember { mutableStateOf<String?>(null) }
+    var testErrorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun readClipboard(): String {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        return cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        com.example.ui.theme.MayaDeepBlack,
+                        com.example.ui.theme.MayaDeepNavy,
+                        com.example.ui.theme.MayaMidNavy
+                    )
+                )
+            )
+            .systemBarsPadding()
+    ) {
+        com.example.ui.components.SnowfallParticleBackdrop(
+            isLightMode = false,
+            audioBoost = 0.18f,
+            modifier = Modifier.fillMaxSize()
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = com.example.ui.theme.MayaGlowBlue.copy(alpha = 0.22f)
+                ) {
+                    Text(
+                        text = "Google Gemini AI",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = com.example.ui.theme.MayaElectricCyan,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+                Text(
+                    text = stepLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = com.example.ui.theme.MayaElectricCyan,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = com.example.ui.theme.MayaCardDarkNavy,
+                border = BorderStroke(1.dp, com.example.ui.theme.MayaCardBorderBlue),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(com.example.ui.theme.MayaGlowBlue.copy(alpha = 0.26f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.AutoAwesome,
+                                contentDescription = "Gemini API Key",
+                                tint = com.example.ui.theme.MayaElectricCyan
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "জেমিনি এপিআই কী সেট করুন",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "তুরফা যেন আপনার সব প্রশ্নের উত্তর দিতে ও কাজ করতে পারে, সেজন্য Google Gemini API Key দিন।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = com.example.ui.theme.MayaSoftStar.copy(alpha = 0.88f)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = com.example.ui.theme.MayaDeepNavy.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, com.example.ui.theme.MayaElectricCyan.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "কিভাবে পাবেন?",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "১. নিচের বাটনে ট্যাপ করে Google AI Studio খুলুন\n২. Create API Key দিয়ে AIza... কী কপি করুন\n৩. নিচের বক্সে Paste করে সেভ করুন",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = com.example.ui.theme.MayaSoftStar.copy(alpha = 0.9f)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        uriHandler.openUri("https://aistudio.google.com/apikey")
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, com.example.ui.theme.MayaElectricCyan),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("get_gemini_key_link_button")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    tint = com.example.ui.theme.MayaElectricCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Free Gemini API Key নাও",
+                                    color = com.example.ui.theme.MayaElectricCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Google Gemini API Key",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = com.example.ui.theme.MayaElectricCyan
+                        )
+                        OutlinedTextField(
+                            value = aiApiKey,
+                            onValueChange = {
+                                aiApiKey = it
+                                testSuccessMsg = null
+                                testErrorMsg = null
+                            },
+                            placeholder = {
+                                Text(
+                                    "AIzaSy... (এখানে Gemini API Key বসান)",
+                                    color = com.example.ui.theme.MayaSoftStar.copy(alpha = 0.55f)
+                                )
+                            },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = com.example.ui.theme.MayaElectricCyan,
+                                unfocusedBorderColor = com.example.ui.theme.MayaCardBorderBlue,
+                                cursorColor = com.example.ui.theme.MayaElectricCyan
+                            ),
+                            visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { showKeyPlain = !showKeyPlain }) {
+                                        Icon(
+                                            if (showKeyPlain) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = "Show or hide Gemini API key",
+                                            tint = com.example.ui.theme.MayaSoftStar
+                                        )
+                                    }
+                                    TextButton(onClick = {
+                                        val clip = readClipboard()
+                                        if (clip.isNotBlank()) {
+                                            aiApiKey = clip
+                                            testSuccessMsg = null
+                                            testErrorMsg = null
+                                        }
+                                    }) {
+                                        Text(
+                                            "Paste",
+                                            color = com.example.ui.theme.MayaElectricCyan,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("onboarding_gemini_key_input")
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            if (isTesting) return@OutlinedButton
+                            isTesting = true
+                            testSuccessMsg = null
+                            testErrorMsg = null
+                            scope.launch {
+                                val res = mainViewModel.testGeminiApiKey(aiApiKey)
+                                isTesting = false
+                                res.onSuccess { msg ->
+                                    testSuccessMsg = msg.ifBlank { "Gemini API Key সফলভাবে কাজ করছে!" }
+                                }.onFailure { err ->
+                                    testErrorMsg = err.localizedMessage ?: err.message ?: "API Key যাচাই করা যায়নি"
+                                }
+                            }
+                        },
+                        enabled = aiApiKey.isNotBlank() && !isTesting,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, com.example.ui.theme.MayaCardBorderBlue),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("onboarding_test_gemini_button")
+                    ) {
+                        if (isTesting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = com.example.ui.theme.MayaElectricCyan
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("টেস্ট করা হচ্ছে...", color = com.example.ui.theme.MayaElectricCyan)
+                        } else {
+                            Icon(
+                                Icons.Default.Verified,
+                                contentDescription = null,
+                                tint = com.example.ui.theme.MayaElectricCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                "API Key টেস্ট করো",
+                                color = com.example.ui.theme.MayaElectricCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    testSuccessMsg?.let { okMsg ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = ArfinEmerald.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, ArfinEmerald.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "✓ $okMsg",
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+
+                    testErrorMsg?.let { errMsg ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xFF3A161A),
+                            border = BorderStroke(1.dp, Color(0xFFFF6B6B).copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "⚠ $errMsg",
+                                color = Color(0xFFFFCACA),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    val cleaned = aiApiKey.trim()
+                    if (cleaned.isNotBlank()) {
+                        mainViewModel.saveCustomGeminiApiKey(cleaned)
+                    }
+                    onDone()
+                },
+                shape = RoundedCornerShape(22.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = com.example.ui.theme.MayaGlowBlue,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .testTag("onboarding_save_gemini_button")
+            ) {
+                Text(
+                    if (aiApiKey.isNotBlank()) "Gemini Key সেভ করে এগিয়ে যাও →"
+                    else "এখন স্কিপ করো (পরে Settings-এ দেবে) →",
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun ArfinOnboardingFlow(
     mainViewModel: ArfinMainViewModel,
     skipApiSetupStep: Boolean = false,
@@ -276,9 +614,9 @@ fun ArfinOnboardingFlow(
 
     when (step) {
         0 -> {
-            GenericApiKeySetupScreen(
+            GeminiApiKeySetupScreen(
                 mainViewModel = mainViewModel,
-                stepLabel = "ধাপ ১ / ২ • এপিআই কী সেট করুন",
+                stepLabel = "ধাপ ১ / ২ • Gemini API Key",
                 onDone = { step = 1 }
             )
         }

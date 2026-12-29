@@ -147,7 +147,6 @@ class MainActivity : ComponentActivity() {
             val currentUser by (firebaseAuth?.authStateFlow() ?: kotlinx.coroutines.flow.flowOf(null))
                 .collectAsStateWithLifecycle(initialValue = firebaseAuth?.currentUser)
             var showSplash by remember { mutableStateOf(true) }
-            var startupApiSetupShown by remember { mutableStateOf(false) }
 
             val mainViewModel: ArfinMainViewModel = viewModel()
             val settings by mainViewModel.settings.collectAsStateWithLifecycle()
@@ -173,16 +172,17 @@ class MainActivity : ComponentActivity() {
                 accentTheme = "Cyan"
             ) {
                 if (showSplash) {
+                    val isOnboardingPending = !latestSettings.onboardingCompleted || !latestSettings.setupV2Completed
                     com.example.ui.components.MayaAnimatedStartupScreen(
                         assistantName = settings.assistantName,
                         animationsEnabled = settings.startupAnimationEnabled,
                         particlesEnabled = settings.particleEffectsEnabled,
+                        isOnboardingPending = isOnboardingPending,
                         shouldShowApiSetup = {
                             !latestSettings.onboardingCompleted ||
                                 !latestSettings.setupV2Completed ||
-                                !mainViewModel.hasAnySavedApiKey()
+                                !mainViewModel.hasAnySavedVoiceoverApiKey()
                         },
-                        onApiSetupCompleted = { startupApiSetupShown = true },
                         apiSetupContent = { onApiDone ->
                             com.example.ui.screens.GenericApiKeySetupScreen(
                                 mainViewModel = mainViewModel,
@@ -219,9 +219,8 @@ class MainActivity : ComponentActivity() {
                             if (!settings.onboardingCompleted || !settings.setupV2Completed) {
                                 ArfinOnboardingFlow(
                                     mainViewModel = mainViewModel,
-                                    skipApiSetupStep = startupApiSetupShown,
+                                    skipApiSetupStep = false,
                                     onFinish = {
-                                        startupApiSetupShown = false
                                         mainViewModel.completeOnboarding()
                                     }
                                 )

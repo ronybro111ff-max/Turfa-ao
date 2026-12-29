@@ -107,6 +107,7 @@ class SecureCredentialStore(context: Context) {
         const val KEY_CARTESIA_API_KEY = "cartesia_api_key"
         const val KEY_ELEVENLABS_API_KEY = "elevenlabs_api_key"
         const val KEY_ELEVENLABS_CLONE_API_KEY = "elevenlabs_clone_api_key"
+        const val KEY_ELEVENLABS_EXTRA_KEYS = "elevenlabs_extra_keys"
         const val KEY_CUSTOM_GEMINI_API_KEY = "custom_gemini_api_key"
         const val KEY_MAYA1_API_KEY = "maya1_api_key"
     }

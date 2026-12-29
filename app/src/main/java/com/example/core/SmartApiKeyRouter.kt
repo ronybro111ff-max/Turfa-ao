@@ -7,6 +7,7 @@ data class RoutedApiKeys(
     val geminiKey: String = "",
     val elevenLabsPrimaryKey: String = "",
     val elevenLabsBackupKey: String = "",
+    val elevenLabsExtraKeys: List<String> = emptyList(),
     val cartesiaKey: String = "",
     val maya1Url: String = "",
     val maya1BearerToken: String = "",
@@ -14,7 +15,9 @@ data class RoutedApiKeys(
 ) {
     val preferredVoiceEngine: String
         get() = when {
-            elevenLabsPrimaryKey.isNotBlank() || elevenLabsBackupKey.isNotBlank() -> "ElevenLabs"
+            elevenLabsPrimaryKey.isNotBlank() ||
+                elevenLabsBackupKey.isNotBlank() ||
+                elevenLabsExtraKeys.isNotEmpty() -> "ElevenLabs"
             cartesiaKey.isNotBlank() -> "Cartesia"
             maya1Url.isNotBlank() -> "Maya-1 Voice"
             else -> "Gemini Natural"
@@ -22,6 +25,14 @@ data class RoutedApiKeys(
 
     val hasAnyConfigured: Boolean
         get() = totalProvided > 0
+
+    val hasAnyVoiceoverConfigured: Boolean
+        get() = elevenLabsPrimaryKey.isNotBlank() ||
+            elevenLabsBackupKey.isNotBlank() ||
+            elevenLabsExtraKeys.isNotEmpty() ||
+            cartesiaKey.isNotBlank() ||
+            maya1Url.isNotBlank() ||
+            maya1BearerToken.isNotBlank()
 }
 
 object SmartApiKeyRouter {
@@ -50,7 +61,17 @@ object SmartApiKeyRouter {
      * Automatically detects what service each pasted key or URL belongs to,
      * no matter which generic input field the user placed it in.
      */
-    fun routeApiKeys(rawInputs: List<String>): RoutedApiKeys {
+    fun routeApiKeys(rawInputs: List<String>): RoutedApiKeys =
+        routeInternal(rawInputs = rawInputs, voiceoverOnly = false)
+
+    /**
+     * Routes ONLY voiceover credentials (ElevenLabs, Cartesia, Maya-1) from the 5 startup boxes.
+     * Leaves Gemini API keys separate so they are configured in the dedicated post-intro step.
+     */
+    fun routeVoiceoverApiKeys(rawInputs: List<String>): RoutedApiKeys =
+        routeInternal(rawInputs = rawInputs, voiceoverOnly = true)
+
+    private fun routeInternal(rawInputs: List<String>, voiceoverOnly: Boolean): RoutedApiKeys {
         val cleanedUnique = rawInputs
             .map(::cleanInput)
             .filter { it.isNotBlank() }
@@ -61,10 +82,12 @@ object SmartApiKeyRouter {
         var gemini = ""
         var el1 = ""
         var el2 = ""
+        val elExtras = mutableListOf<String>()
         var cartesia = ""
         var mayaUrl = ""
         var mayaToken = ""
         val unrecognized = mutableListOf<String>()
+        var ignoredNonVoiceCount = 0
 
         for (entry in cleanedUnique) {
             val lower = entry.lowercase()
@@ -76,12 +99,17 @@ object SmartApiKeyRouter {
                     if (cartesia.isBlank()) cartesia = entry
                 }
                 entry.startsWith("AIza") && entry.length >= 16 -> {
-                    if (gemini.isBlank()) gemini = entry
+                    if (voiceoverOnly) {
+                        ignoredNonVoiceCount++
+                    } else if (gemini.isBlank()) {
+                        gemini = entry
+                    }
                 }
                 lower.startsWith("sk_") || hex32Regex.matches(entry) -> {
                     when {
                         el1.isBlank() -> el1 = entry
                         el2.isBlank() -> el2 = entry
+                        else -> elExtras.add(entry)
                     }
                 }
                 lower.startsWith("maya_") -> {
@@ -106,17 +134,20 @@ object SmartApiKeyRouter {
                 cartesia.isBlank() -> cartesia = extra
                 el2.isBlank() -> el2 = extra
                 mayaToken.isBlank() -> mayaToken = extra
+                else -> elExtras.add(extra)
             }
         }
 
+        val effectiveCount = (cleanedUnique.size - ignoredNonVoiceCount).coerceAtLeast(0)
         return RoutedApiKeys(
             geminiKey = gemini,
             elevenLabsPrimaryKey = el1,
             elevenLabsBackupKey = el2,
+            elevenLabsExtraKeys = elExtras.toList(),
             cartesiaKey = cartesia,
             maya1Url = mayaUrl,
             maya1BearerToken = mayaToken,
-            totalProvided = cleanedUnique.size
+            totalProvided = effectiveCount
         )
     }
 }

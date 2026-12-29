@@ -533,10 +533,12 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
                 credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY)
             )
             val elevenLabsBackupKey = credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY).trim()
+            val elevenLabsExtraKeys = savedExtraElevenLabsKeys()
             val maya1Key = credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY)
             voiceManager.updateVoiceApiKeys(
                 elevenLabsApiKey = elevenLabsKey,
                 elevenLabsBackupApiKey = elevenLabsBackupKey,
+                elevenLabsExtraKeys = elevenLabsExtraKeys,
                 cartesiaApiKey = cartesiaKey,
                 maya1ApiKey = maya1Key,
                 customGeminiApiKey = customGeminiKey
@@ -546,7 +548,7 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             val useExternalVoice = (emotionalSettings.clonedVoiceEnabled && activeClone != null && activeClone.remoteVoiceId.isNotBlank()) ||
                 (normalizedEng == "Maya-1 Voice" && emotionalSettings.maya1BackendUrl.isNotBlank()) ||
                 (normalizedEng == "Cartesia" && cartesiaKey.isNotBlank()) ||
-                (normalizedEng == "ElevenLabs" && (elevenLabsKey.isNotBlank() || elevenLabsBackupKey.isNotBlank()))
+                (normalizedEng == "ElevenLabs" && (elevenLabsKey.isNotBlank() || elevenLabsBackupKey.isNotBlank() || elevenLabsExtraKeys.isNotEmpty()))
             val usePipelinedGeminiSpeech = shouldSpeak && settings.value.voiceOutputEnabled && !useExternalVoice
             val sentenceStreamer = if (usePipelinedGeminiSpeech) com.example.voice.VoiceSentenceStreamer() else null
             val hasMoreQueuedTurns = synchronized(pendingTurnQueue) { pendingTurnQueue.isNotEmpty() }
@@ -818,30 +820,59 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
 
     @Volatile private var cachedVoiceSettingsOverride: com.example.data.local.ArfinSettings? = null
 
-    fun hasAnySavedApiKey(): Boolean {
+    private fun savedExtraElevenLabsKeys(): List<String> =
+        credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_EXTRA_KEYS)
+            .split('\n', ',')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+
+    fun hasAnySavedVoiceoverApiKey(): Boolean {
         val keys = listOf(
-            credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY),
             credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY),
             credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY),
             credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY),
+            credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_EXTRA_KEYS),
             credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY),
             settings.value.maya1BackendUrl
         )
         return keys.any { it.isNotBlank() }
     }
 
-    fun getSavedApiKeySlots(count: Int = 5): List<String> {
-        val saved = listOf(
-            credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY),
-            credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY),
-            credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY),
-            credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY),
-            settings.value.maya1BackendUrl.ifBlank {
-                credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY)
-            }
-        ).map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    fun getSavedVoiceoverApiKeySlots(count: Int = 5): List<String> {
+        val saved = buildList {
+            add(credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY))
+            add(credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY))
+            addAll(savedExtraElevenLabsKeys())
+            add(credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY))
+            add(settings.value.maya1BackendUrl)
+            add(credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY))
+        }.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         return List(count) { idx -> saved.getOrElse(idx) { "" } }
     }
+
+    fun saveVoiceoverApiKeys(rawInputs: List<String>): com.example.core.RoutedApiKeys {
+        val routed = com.example.core.SmartApiKeyRouter.routeVoiceoverApiKeys(rawInputs)
+        if (routed.hasAnyVoiceoverConfigured) {
+            saveOnboardingApiKeys(
+                geminiKey = "", // Never overwrite Gemini key from the voiceover setup screen
+                elevenLabsKey = routed.elevenLabsPrimaryKey,
+                cartesiaKey = routed.cartesiaKey,
+                elevenLabsBackupKey = routed.elevenLabsBackupKey,
+                elevenLabsExtraKeys = routed.elevenLabsExtraKeys,
+                maya1Url = routed.maya1Url,
+                maya1Key = routed.maya1BearerToken
+            )
+        }
+        return routed
+    }
+
+    fun hasAnySavedApiKey(): Boolean =
+        hasAnySavedVoiceoverApiKey() ||
+            credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY).isNotBlank()
+
+    fun getSavedApiKeySlots(count: Int = 5): List<String> =
+        getSavedVoiceoverApiKeySlots(count)
 
     fun saveAutoDetectedApiKeys(rawInputs: List<String>): com.example.core.RoutedApiKeys {
         val routed = com.example.core.SmartApiKeyRouter.routeApiKeys(rawInputs)
@@ -851,6 +882,7 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
                 elevenLabsKey = routed.elevenLabsPrimaryKey,
                 cartesiaKey = routed.cartesiaKey,
                 elevenLabsBackupKey = routed.elevenLabsBackupKey,
+                elevenLabsExtraKeys = routed.elevenLabsExtraKeys,
                 maya1Url = routed.maya1Url,
                 maya1Key = routed.maya1BearerToken
             )
@@ -868,6 +900,7 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY)
         )
         val elevenLabsBackupKey = credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY).trim()
+        val elevenLabsExtraKeys = savedExtraElevenLabsKeys()
         val customGeminiKey = credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)
         val maya1Key = credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY)
         voiceManager.speak(
@@ -876,6 +909,7 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             activeClonedVoice = activeClone,
             elevenLabsApiKey = elevenLabsKey,
             elevenLabsBackupApiKey = elevenLabsBackupKey,
+            elevenLabsExtraKeys = elevenLabsExtraKeys,
             customGeminiApiKey = customGeminiKey,
             maya1ApiKey = maya1Key,
             cartesiaApiKey = cartesiaKey,
@@ -889,12 +923,14 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         cartesiaKey: String,
         elevenLabsBackupKey: String,
         maya1Url: String,
-        maya1Key: String
+        maya1Key: String,
+        elevenLabsExtraKeys: List<String> = emptyList()
     ) {
         val g = geminiKey.trim()
         val el1 = elevenLabsKey.trim()
         val car = cartesiaKey.trim()
         val el2 = elevenLabsBackupKey.trim()
+        val extras = elevenLabsExtraKeys.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val mUrl = maya1Url.trim()
         val mKey = maya1Key.trim()
 
@@ -902,6 +938,9 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         if (el1.isNotBlank()) credentialStore.putSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY, el1)
         if (car.isNotBlank()) credentialStore.putSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY, car)
         if (el2.isNotBlank()) credentialStore.putSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY, el2)
+        if (extras.isNotEmpty()) {
+            credentialStore.putSecret(SecureCredentialStore.KEY_ELEVENLABS_EXTRA_KEYS, extras.joinToString("\n"))
+        }
         if (mKey.isNotBlank()) credentialStore.putSecret(SecureCredentialStore.KEY_MAYA1_API_KEY, mKey)
         if (mUrl.isNotBlank()) voiceManager.maya1Client.syncConfiguredState(mUrl)
 
@@ -909,13 +948,14 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         voiceManager.updateVoiceApiKeys(
             elevenLabsApiKey = el1.ifBlank { credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY) },
             elevenLabsBackupApiKey = el2.ifBlank { credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY) },
+            elevenLabsExtraKeys = extras.ifEmpty { savedExtraElevenLabsKeys() },
             cartesiaApiKey = car.ifBlank { credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY) },
             maya1ApiKey = mKey.ifBlank { credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY) },
             customGeminiApiKey = g.ifBlank { credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY) }
         )
 
         val preferredEngine = when {
-            el1.isNotBlank() || el2.isNotBlank() -> "ElevenLabs"
+            el1.isNotBlank() || el2.isNotBlank() || extras.isNotEmpty() -> "ElevenLabs"
             car.isNotBlank() -> "Cartesia"
             mUrl.isNotBlank() -> "Maya-1 Voice"
             else -> "Gemini Natural"
@@ -1624,6 +1664,24 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         if (settings.value.activeApiSlotId == slotId) {
             selectActiveApiSlot(com.example.core.ApiSlotManager.DEFAULT_CLOUD_ID)
         }
+    }
+
+    fun getSavedCustomGeminiApiKey(): String =
+        credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY).trim()
+
+    suspend fun testGeminiApiKey(rawKey: String): Result<String> = runCatching {
+        val cleaned = rawKey.trim()
+        require(cleaned.isNotBlank()) { "দয়া করে আগে Google Gemini API Key বসান।" }
+        aiEngine.testApiSlot(
+            slot = com.example.core.ApiSlotConfig(
+                id = "onboarding_gemini",
+                displayTitle = "Google Gemini",
+                type = com.example.core.ApiSlotType.GEMINI_KEY,
+                apiKey = cleaned,
+                modelName = settings.value.selectedModel.ifBlank { "gemini-3.8-flash" }
+            ),
+            settings = settings.value
+        )
     }
 
     suspend fun testApiSlot(slot: com.example.core.ApiSlotConfig): Result<String> = runCatching {

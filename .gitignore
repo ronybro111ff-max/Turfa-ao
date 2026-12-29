@@ -21,4 +21,5 @@ debug.keystore
 *.zip
 *.apk
 *.aab
+.build-outputs/
 public/assets/aistudio/*.mp4

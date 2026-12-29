@@ -54,7 +54,7 @@ import javax.net.ssl.SSLException
 
 private const val TAG = "ArfinAiEngine"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val VOICE_PRIMARY_TIMEOUT_MS = 4_500L
+private const val VOICE_PRIMARY_TIMEOUT_MS = 12_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 private const val IMAGE_TIMEOUT_MS = 60_000L
 
@@ -293,6 +293,9 @@ class ArfinAiEngine(
             .build()
     }
 
+    @Volatile
+    private var lastWorkingRestModel: String? = null
+
     private val fallbackImageModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-nano-banana-2.1",
@@ -403,7 +406,14 @@ class ArfinAiEngine(
         voiceFastMode: Boolean = false,
         speakerContext: String = ""
     ): Flow<String> = channelFlow {
-        val primaryName = settings.selectedModel.ifBlank { "gemini-3.8-flash" }
+        val primaryName = settings.selectedModel.ifBlank { "gemini-4-hydrogen" }
+        val voiceHint = if (voiceFastMode) {
+            "INSTANT VOICE RULE: Start immediately with a short, warm opening phrase (3-8 words followed by '।' or ',' or '!') so voice playback begins right away, then complete your helpful answer concisely. No markdown, no lists, no bullet symbols."
+        } else {
+            ""
+        }
+        val combinedInstruction = listOf(extraContext, voiceHint).filter { it.isNotBlank() }.joinToString("\n\n")
+
         val resolvedPair = if (activeApiSlot == null && customApiKey.isBlank()) {
             apiRouteResolver?.invoke(settings)
         } else {
@@ -413,58 +423,79 @@ class ArfinAiEngine(
             ?: resolvedPair?.second?.takeIf { it.isConfigured() }
         val cleanCustomKey = (if (customApiKey.isNotBlank()) customApiKey else resolvedPair?.first.orEmpty()).trim()
 
-        // 1. Exclusive routing: if a custom API slot (Slot 1/2/3) is active, stop all other engines and use ONLY this slot
+        // 1. Custom API slot routing (with safe fallback to built-in Firebase AI Logic if a Gemini slot fails)
         if (effectiveSlot != null) {
             val slotModel = effectiveSlot.modelName.ifBlank { primaryName }
-            val slotReply = when (effectiveSlot.type) {
-                ApiSlotType.GEMINI_KEY -> callCustomGeminiRestChat(
-                    apiKey = effectiveSlot.apiKey,
-                    userMessage = userMessage,
-                    history = history,
-                    settings = settings,
-                    memories = memories,
-                    extraContext = extraContext,
-                    preferredModel = slotModel,
-                    speakerContext = speakerContext
-                )
-                ApiSlotType.OPENAI_COMPAT, ApiSlotType.GROK_API -> callOpenAiCompatibleChat(
-                    slot = effectiveSlot,
-                    userMessage = userMessage,
-                    history = history,
-                    settings = settings,
-                    memories = memories,
-                    extraContext = extraContext,
-                    speakerContext = speakerContext
-                )
-                ApiSlotType.CUSTOM_REST -> callCustomRestChat(
-                    slot = effectiveSlot,
-                    userMessage = userMessage
-                )
+            val slotError: Throwable? = try {
+                val slotReply = when (effectiveSlot.type) {
+                    ApiSlotType.GEMINI_KEY -> callCustomGeminiRestChat(
+                        apiKey = effectiveSlot.apiKey,
+                        userMessage = userMessage,
+                        history = history,
+                        settings = settings,
+                        memories = memories,
+                        extraContext = combinedInstruction,
+                        preferredModel = slotModel,
+                        speakerContext = speakerContext
+                    )
+                    ApiSlotType.OPENAI_COMPAT, ApiSlotType.GROK_API -> callOpenAiCompatibleChat(
+                        slot = effectiveSlot,
+                        userMessage = userMessage,
+                        history = history,
+                        settings = settings,
+                        memories = memories,
+                        extraContext = combinedInstruction,
+                        speakerContext = speakerContext
+                    )
+                    ApiSlotType.CUSTOM_REST -> callCustomRestChat(
+                        slot = effectiveSlot,
+                        userMessage = userMessage
+                    )
+                }
+                if (slotReply.isNotBlank()) {
+                    send(slotReply)
+                    return@channelFlow
+                }
+                IllegalStateException("${effectiveSlot.effectiveLabel()} থেকে কোনো উত্তর পাওয়া যায়নি।")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e
             }
-            if (slotReply.isNotBlank()) {
-                send(slotReply)
-                return@channelFlow
+            if (effectiveSlot.type != ApiSlotType.GEMINI_KEY || !isFirebaseReady()) {
+                throw slotError ?: IllegalStateException("${effectiveSlot.effectiveLabel()} থেকে কোনো উত্তর পাওয়া যায়নি।")
             }
-            throw IllegalStateException("${effectiveSlot.effectiveLabel()} থেকে কোনো উত্তর পাওয়া যায়নি।")
+            Log.w(TAG, "Custom Gemini slot failed (${slotError?.message}); falling back to Firebase AI Logic")
         }
 
-        // 2. Exclusive routing: if a standalone Gemini API key is saved, stop Firebase and use ONLY this key
+        // 2. Custom standalone Gemini API key (with automatic failover to Firebase AI Logic if quota/key fails)
+        var customKeyError: Throwable? = null
         if (cleanCustomKey.isNotBlank()) {
-            val restReply = callCustomGeminiRestChat(
-                apiKey = cleanCustomKey,
-                userMessage = userMessage,
-                history = history,
-                settings = settings,
-                memories = memories,
-                extraContext = extraContext,
-                preferredModel = primaryName,
-                speakerContext = speakerContext
-            )
-            if (restReply.isNotBlank()) {
-                send(restReply)
-                return@channelFlow
+            try {
+                val restReply = callCustomGeminiRestChat(
+                    apiKey = cleanCustomKey,
+                    userMessage = userMessage,
+                    history = history,
+                    settings = settings,
+                    memories = memories,
+                    extraContext = combinedInstruction,
+                    preferredModel = primaryName,
+                    speakerContext = speakerContext
+                )
+                if (restReply.isNotBlank()) {
+                    send(restReply)
+                    return@channelFlow
+                }
+                customKeyError = IllegalStateException("Custom Gemini API Key থেকে কোনো উত্তর পাওয়া যায়নি।")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                customKeyError = e
+                Log.w(TAG, "Custom Gemini REST key failed (${e.message}); checking Firebase AI Logic fallback")
             }
-            throw IllegalStateException("Custom Gemini API Key থেকে কোনো উত্তর পাওয়া যায়নি।")
+            if (!isFirebaseReady()) {
+                throw customKeyError
+            }
         }
 
         if (!isFirebaseReady()) {
@@ -473,15 +504,9 @@ class ArfinAiEngine(
             )
         }
 
-        val voiceHint = if (voiceFastMode) {
-            "INSTANT VOICE RULE: Start immediately with a short, warm opening phrase (3-8 words followed by '।' or ',' or '!') so voice playback begins right away, then complete your helpful answer concisely. No markdown, no lists, no bullet symbols."
-        } else {
-            ""
-        }
-        val combinedInstruction = listOf(extraContext, voiceHint).filter { it.isNotBlank() }.joinToString("\n\n")
-
+        val fallbackName = resolveFallbackChatModel(primaryName)
         val primary = createChatModel(primaryName, settings, memories, combinedInstruction, speakerContext)
-        val fallback = createChatModel("gemini-3.5-flash-lite", settings, memories, combinedInstruction, speakerContext)
+        val fallback = createChatModel(fallbackName, settings, memories, combinedInstruction, speakerContext)
 
         val chatHistory = if (settings.conversationMemoryEnabled) {
             sanitizeChatHistoryTurns(history).map { (role, text) ->
@@ -554,9 +579,14 @@ class ArfinAiEngine(
 
         val cleanKey = customApiKey.trim()
         if (cleanKey.isNotBlank()) {
-            return sanitizeVoiceTranscript(
-                callCustomGeminiRestAudioTranscribe(cleanKey, audioBytes, mimeType, instruction)
-            )
+            val customResult = runCatching {
+                sanitizeVoiceTranscript(
+                    callCustomGeminiRestAudioTranscribe(cleanKey, audioBytes, mimeType, instruction)
+                )
+            }
+            if (customResult.isSuccess) return customResult.getOrThrow()
+            Log.w(TAG, "Custom audio transcribe failed (${customResult.exceptionOrNull()?.message}); checking Firebase fallback")
+            if (!isFirebaseReady()) throw customResult.exceptionOrNull()!!
         }
 
         if (!isFirebaseReady()) {
@@ -618,30 +648,35 @@ class ArfinAiEngine(
             })
         )
         var lastError: Throwable? = null
-        for (modelName in customGeminiModelCandidates("gemini-3.8-flash")) {
+        for (modelName in customGeminiModelCandidates("gemini-4-hydrogen", lastWorkingRestModel)) {
             val req = Request.Builder()
                 .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
                 .header("x-goog-api-key", apiKey)
                 .post(bodyObj.toString().toRequestBody("application/json".toMediaType()))
                 .build()
-            restClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val err = IllegalStateException("Custom audio HTTP ${resp.code}: ${raw.take(140)}")
-                    lastError = err
-                    if (resp.code == 401 || resp.code == 403) throw err
-                    return@use
+            try {
+                restClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val errMsg = extractGoogleRestErrorMessage(raw, resp.code)
+                        val err = IllegalStateException("Custom audio HTTP ${resp.code}: $errMsg")
+                        lastError = err
+                        if (resp.code == 401 || resp.code == 403) throw err
+                        return@use
+                    }
+                    val transcript = parseCustomGeminiReplyText(raw)
+                    if (transcript.isNotBlank()) {
+                        lastWorkingRestModel = modelName
+                        return@withContext transcript
+                    }
                 }
-                val json = JSONObject(raw)
-                val respParts = json.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts") ?: return@use
-                val transcript = (0 until respParts.length())
-                    .mapNotNull { respParts.optJSONObject(it)?.optString("text") }
-                    .joinToString("")
-                    .trim()
-                if (transcript.isNotBlank()) return@withContext transcript
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                val msg = e.message.orEmpty()
+                if ("HTTP 401" in msg || "HTTP 403" in msg) throw e
+                Log.w(TAG, "Custom audio REST ($modelName) failed: $msg")
             }
         }
         throw lastError ?: IllegalStateException("Custom audio transcription failed.")
@@ -818,41 +853,190 @@ class ArfinAiEngine(
         }
 
         var lastError: Throwable? = null
-        for (modelName in customGeminiModelCandidates(preferredModel)) {
-            val req = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
-                .header("x-goog-api-key", apiKey)
-                .post(bodyObj.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-
-            restClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val err = IllegalStateException("Custom AI key HTTP ${resp.code}: ${raw.take(180)}")
-                    lastError = err
-                    if (resp.code == 401 || resp.code == 403) throw err
-                    return@use
+        val candidates = customGeminiModelCandidates(preferredModel, lastWorkingRestModel)
+        for (modelName in candidates) {
+            val thinkingTag = if (modelName == "gemini-3.5-flash-lite") "MINIMAL" else "LOW"
+            for (includeThinking in listOf(true, false)) {
+                val requestBody = JSONObject(bodyObj.toString()).apply {
+                    if (includeThinking) {
+                        getJSONObject("generationConfig").put(
+                            "thinkingConfig",
+                            JSONObject().put("thinkingLevel", thinkingTag)
+                        )
+                    }
                 }
-                val json = JSONObject(raw)
-                val candidates = json.optJSONArray("candidates") ?: return@use
-                val parts = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return@use
-                val reply = (0 until parts.length())
-                    .mapNotNull { idx -> parts.optJSONObject(idx)?.optString("text") }
-                    .joinToString("")
-                    .trim()
-                if (reply.isNotBlank()) return@withContext reply
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
+                    .header("x-goog-api-key", apiKey.trim())
+                    .post(requestBody.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                var retryWithoutThinking = false
+                try {
+                    restClient.newCall(req).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            val errMsg = extractGoogleRestErrorMessage(raw, resp.code)
+                            val err = IllegalStateException("Gemini API HTTP ${resp.code} ($modelName): $errMsg")
+                            lastError = err
+                            if (resp.code == 401 || resp.code == 403) {
+                                throw err
+                            }
+                            if (resp.code == 400 && includeThinking &&
+                                errMsg.contains("thinking", ignoreCase = true)
+                            ) {
+                                retryWithoutThinking = true
+                                return@use
+                            }
+                            Log.w(TAG, "Custom Gemini REST HTTP ${resp.code} on $modelName: $errMsg")
+                            return@use
+                        }
+                        val reply = parseCustomGeminiReplyText(raw)
+                        if (reply.isNotBlank()) {
+                            lastWorkingRestModel = modelName
+                            return@withContext reply
+                        }
+                        lastError = IllegalStateException("Gemini API ($modelName) returned an empty response.")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e
+                    val msg = e.message.orEmpty()
+                    if ("HTTP 401" in msg || "HTTP 403" in msg) throw e
+                    Log.w(TAG, "Custom Gemini REST ($modelName) failed: $msg")
+                }
+                if (!retryWithoutThinking) break
             }
         }
-        throw lastError ?: IllegalStateException("Custom AI key returned no response.")
+        throw lastError ?: IllegalStateException("Custom Gemini API returned no response.")
     }
 
     private fun isFirebaseReady(): Boolean =
         runCatching { com.google.firebase.FirebaseApp.getInstance() }.isSuccess
 
-    private fun customGeminiModelCandidates(preferred: String): List<String> =
-        listOf(preferred.trim(), "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite")
-            .filter { it.isNotBlank() }
-            .distinct()
+    private fun resolveCustomGeminiKey(settings: ArfinSettings): String =
+        apiRouteResolver?.invoke(settings)?.first?.trim().orEmpty()
+
+    private fun customGeminiModelCandidates(preferred: String, cachedWorking: String? = null): List<String> =
+        buildCustomGeminiModelCandidates(preferred, cachedWorking)
+
+    private suspend fun callCustomGeminiRestStructured(
+        apiKey: String,
+        prompt: String,
+        settings: ArfinSettings,
+        preferredModel: String = "gemini-3.8-flash"
+    ): String = withContext(Dispatchers.IO) {
+        val bodyObj = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("responseMimeType", "application/json")
+                put("maxOutputTokens", 4096)
+                put("temperature", settings.temperature.coerceIn(0.0f, 1.0f).toDouble())
+            })
+        }
+        var lastError: Throwable? = null
+        val candidates = customGeminiModelCandidates(preferredModel, lastWorkingRestModel)
+        for (modelName in candidates) {
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
+                .header("x-goog-api-key", apiKey.trim())
+                .post(bodyObj.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            try {
+                restClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val errMsg = extractGoogleRestErrorMessage(raw, resp.code)
+                        val err = IllegalStateException("Gemini API HTTP ${resp.code} ($modelName): $errMsg")
+                        lastError = err
+                        if (resp.code == 401 || resp.code == 403) throw err
+                        return@use
+                    }
+                    val reply = parseCustomGeminiReplyText(raw)
+                    if (reply.isNotBlank()) {
+                        lastWorkingRestModel = modelName
+                        return@withContext reply
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                val msg = e.message.orEmpty()
+                if ("HTTP 401" in msg || "HTTP 403" in msg) throw e
+                Log.w(TAG, "Custom Gemini structured REST ($modelName) failed: $msg")
+            }
+        }
+        throw lastError ?: IllegalStateException("Custom Gemini structured request returned empty.")
+    }
+
+    private suspend fun callCustomGeminiRestVision(
+        apiKey: String,
+        bitmap: Bitmap,
+        prompt: String,
+        settings: ArfinSettings,
+        memories: List<MemoryFactEntity>
+    ): String = withContext(Dispatchers.IO) {
+        val baos = java.io.ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+        val imageB64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        val sysText = buildSystemInstructionText(settings, memories)
+        val bodyObj = JSONObject().apply {
+            put("systemInstruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", sysText)))
+            })
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().apply {
+                    put(JSONObject().put("inlineData", JSONObject().apply {
+                        put("mimeType", "image/jpeg")
+                        put("data", imageB64)
+                    }))
+                    put(JSONObject().put("text", prompt))
+                })
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", settings.temperature.coerceIn(0.0f, 1.0f).toDouble())
+            })
+        }
+        var lastError: Throwable? = null
+        val preferredModel = settings.selectedModel.ifBlank { "gemini-3.8-flash" }
+        for (modelName in customGeminiModelCandidates(preferredModel, lastWorkingRestModel)) {
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
+                .header("x-goog-api-key", apiKey.trim())
+                .post(bodyObj.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            try {
+                restClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val errMsg = extractGoogleRestErrorMessage(raw, resp.code)
+                        val err = IllegalStateException("Gemini Vision HTTP ${resp.code} ($modelName): $errMsg")
+                        lastError = err
+                        if (resp.code == 401 || resp.code == 403) throw err
+                        return@use
+                    }
+                    val reply = parseCustomGeminiReplyText(raw)
+                    if (reply.isNotBlank()) {
+                        lastWorkingRestModel = modelName
+                        return@withContext reply
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                val msg = e.message.orEmpty()
+                if ("HTTP 401" in msg || "HTTP 403" in msg) throw e
+            }
+        }
+        throw lastError ?: IllegalStateException("Custom Gemini vision returned no analysis.")
+    }
 
     suspend fun analyzeImage(
         bitmap: Bitmap,
@@ -860,6 +1044,17 @@ class ArfinAiEngine(
         settings: ArfinSettings,
         memories: List<MemoryFactEntity>
     ): String {
+        val customKey = resolveCustomGeminiKey(settings)
+        if (customKey.isNotBlank()) {
+            try {
+                return callCustomGeminiRestVision(customKey, bitmap, prompt, settings, memories)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isFirebaseReady()) throw e
+                Log.w(TAG, "Custom vision REST failed, trying Firebase: ${e.message}")
+            }
+        }
         val primaryName = settings.selectedModel.ifBlank { "gemini-3.8-flash" }
         val primary = createChatModel(primaryName, settings, memories)
         val fallback = createChatModel("gemini-3.5-flash-lite", settings, memories)
@@ -936,22 +1131,45 @@ class ArfinAiEngine(
                 )
             )
         )
-        val primary = createStructuredModel("gemini-3.8-flash", ThinkingLevel.LOW, schema, settings)
-        val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
-
         val prompt = """
             Plan a clear 3-to-5 step execution workflow for this user goal: "$goal".
-            Choose the most appropriate tool for each step. Mark requiresConfirmation=true for any phone control, call, SMS, smart home, or PC action.
+            Choose the most appropriate tool for each step from: ["AI_REASONING", "WEB_RESEARCH", "DOCUMENT_CREATE", "MEMORY_SAVE", "PHONE_ACTION", "SMART_HOME", "PC_TASK", "REMINDER"].
+            Mark requiresConfirmation=true for any phone control, call, SMS, smart home, or PC action.
+            Return ONLY JSON with shape: {"summary": string, "steps": [{"title": string, "tool": string, "detail": string, "requiresConfirmation": boolean}]}.
         """.trimIndent()
 
-        val jsonStr = runWithFallback(primary, fallback) { model ->
-            streamOrUnaryText(
-                streamFlow = kotlinx.coroutines.flow.flow {
-                    model.generateContentStream(prompt).collect { emit(it.text) }
-                },
-                unaryFallback = { model.generateContent(prompt).text },
-                onAccumulated = {}
-            )
+        val customKey = resolveCustomGeminiKey(settings)
+        val jsonStr = if (customKey.isNotBlank()) {
+            try {
+                callCustomGeminiRestStructured(customKey, prompt, settings, "gemini-3.8-flash")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isFirebaseReady()) throw e
+                val primary = createStructuredModel("gemini-3.8-flash", ThinkingLevel.LOW, schema, settings)
+                val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
+                runWithFallback(primary, fallback) { model ->
+                    streamOrUnaryText(
+                        streamFlow = kotlinx.coroutines.flow.flow {
+                            model.generateContentStream(prompt).collect { emit(it.text) }
+                        },
+                        unaryFallback = { model.generateContent(prompt).text },
+                        onAccumulated = {}
+                    )
+                }
+            }
+        } else {
+            val primary = createStructuredModel("gemini-3.8-flash", ThinkingLevel.LOW, schema, settings)
+            val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
+            runWithFallback(primary, fallback) { model ->
+                streamOrUnaryText(
+                    streamFlow = kotlinx.coroutines.flow.flow {
+                        model.generateContentStream(prompt).collect { emit(it.text) }
+                    },
+                    unaryFallback = { model.generateContent(prompt).text },
+                    onAccumulated = {}
+                )
+            }
         }
         val obj = parseJsonObjectSafely(jsonStr)
         val arr = obj.optJSONArray("steps") ?: JSONArray()
@@ -1039,9 +1257,6 @@ class ArfinAiEngine(
                 )
             )
         )
-        val primary = createStructuredModel("gemini-3.8-flash", ThinkingLevel.LOW, schema, settings)
-        val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
-
         val appsSummary = installedAppNames.take(50).joinToString(", ")
         val prompt = """
             You are TURFA AI's instant Android Screen & Device Controller (execute directly INCLUDING final taps like Send/Save/Toggle—no confirmation needed).
@@ -1066,16 +1281,41 @@ class ArfinAiEngine(
             8. For "CLICK_TEXT", pick exact visible node text/description from Current Screen UI Tree Snapshot when visible on screen!
             9. For "TYPE_TEXT", put the text to type in "text" and optional field hint in "target" (or "submit" if they want it typed AND submitted with the final Send tap).
             10. For conversational chat, general knowledge, or feelings/jokes without screen/device actions, set isDeviceAction = false and steps = [].
+            11. Return ONLY JSON: {"isDeviceAction": boolean, "replyBengali": string, "steps": [{"action": one_of(${allowedActions.joinToString(",")}), "target": string, "text": string, "xPct": int, "yPct": int, "delayMs": int}]}.
         """.trimIndent()
 
-        val jsonStr = runWithFallback(primary, fallback) { model ->
-            streamOrUnaryText(
-                streamFlow = kotlinx.coroutines.flow.flow {
-                    model.generateContentStream(prompt).collect { emit(it.text) }
-                },
-                unaryFallback = { model.generateContent(prompt).text },
-                onAccumulated = {}
-            )
+        val customKey = resolveCustomGeminiKey(settings)
+        val jsonStr = if (customKey.isNotBlank()) {
+            try {
+                callCustomGeminiRestStructured(customKey, prompt, settings, "gemini-3.8-flash")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isFirebaseReady()) throw e
+                val primary = createStructuredModel("gemini-3.8-flash", ThinkingLevel.LOW, schema, settings)
+                val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
+                runWithFallback(primary, fallback) { model ->
+                    streamOrUnaryText(
+                        streamFlow = kotlinx.coroutines.flow.flow {
+                            model.generateContentStream(prompt).collect { emit(it.text) }
+                        },
+                        unaryFallback = { model.generateContent(prompt).text },
+                        onAccumulated = {}
+                    )
+                }
+            }
+        } else {
+            val primary = createStructuredModel("gemini-3.8-flash", ThinkingLevel.LOW, schema, settings)
+            val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
+            runWithFallback(primary, fallback) { model ->
+                streamOrUnaryText(
+                    streamFlow = kotlinx.coroutines.flow.flow {
+                        model.generateContentStream(prompt).collect { emit(it.text) }
+                    },
+                    unaryFallback = { model.generateContent(prompt).text },
+                    onAccumulated = {}
+                )
+            }
         }
         val obj = parseJsonObjectSafely(jsonStr)
         val isAction = obj.optBoolean("isDeviceAction", false)
@@ -1109,18 +1349,42 @@ class ArfinAiEngine(
                 "practiceQuestion" to Schema.string(description = "A practice problem for the student")
             )
         )
-        val primary = createStructuredModel("gemini-3.8-flash", ThinkingLevel.LOW, schema, settings)
-        val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
-
-        val prompt = "Create a structured interactive whiteboard lesson for: $topic"
-        val jsonStr = runWithFallback(primary, fallback) { model ->
-            streamOrUnaryText(
-                streamFlow = kotlinx.coroutines.flow.flow {
-                    model.generateContentStream(prompt).collect { emit(it.text) }
-                },
-                unaryFallback = { model.generateContent(prompt).text },
-                onAccumulated = {}
-            )
+        val prompt = """
+            Create a structured interactive whiteboard lesson for: $topic.
+            Return ONLY JSON: {"topic": string, "explanation": string, "formulas": [string], "diagramNodes": [string], "practiceQuestion": string}.
+        """.trimIndent()
+        val customKey = resolveCustomGeminiKey(settings)
+        val jsonStr = if (customKey.isNotBlank()) {
+            try {
+                callCustomGeminiRestStructured(customKey, prompt, settings, "gemini-3.8-flash")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isFirebaseReady()) throw e
+                val primary = createStructuredModel("gemini-3.8-flash", ThinkingLevel.LOW, schema, settings)
+                val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
+                runWithFallback(primary, fallback) { model ->
+                    streamOrUnaryText(
+                        streamFlow = kotlinx.coroutines.flow.flow {
+                            model.generateContentStream(prompt).collect { emit(it.text) }
+                        },
+                        unaryFallback = { model.generateContent(prompt).text },
+                        onAccumulated = {}
+                    )
+                }
+            }
+        } else {
+            val primary = createStructuredModel("gemini-3.8-flash", ThinkingLevel.LOW, schema, settings)
+            val fallback = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
+            runWithFallback(primary, fallback) { model ->
+                streamOrUnaryText(
+                    streamFlow = kotlinx.coroutines.flow.flow {
+                        model.generateContentStream(prompt).collect { emit(it.text) }
+                    },
+                    unaryFallback = { model.generateContent(prompt).text },
+                    onAccumulated = {}
+                )
+            }
         }
         val obj = parseJsonObjectSafely(jsonStr)
         val fArr = obj.optJSONArray("formulas") ?: JSONArray()
@@ -1146,16 +1410,40 @@ class ArfinAiEngine(
                 "content" to Schema.string(description = "Concise fact to remember")
             )
         )
-        val primary = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
-        val prompt = "Analyze if this user message contains a durable personal fact, name, language/study preference, or recurring goal worth saving to long-term memory. Message: \"$userMessage\""
-        val jsonStr = withTimeout(15_000L) {
-            streamOrUnaryText(
-                streamFlow = kotlinx.coroutines.flow.flow {
-                    primary.generateContentStream(prompt).collect { emit(it.text) }
-                },
-                unaryFallback = { primary.generateContent(prompt).text },
-                onAccumulated = {}
-            )
+        val prompt = """
+            Analyze if this user message contains a durable personal fact, name, language/study preference, or recurring goal worth saving to long-term memory. Message: "$userMessage".
+            Return ONLY JSON: {"shouldSave": boolean, "category": "Preference"|"Fact"|"Skill"|"Context", "title": string, "content": string}.
+        """.trimIndent()
+        val customKey = resolveCustomGeminiKey(settings)
+        val jsonStr = if (customKey.isNotBlank()) {
+            try {
+                callCustomGeminiRestStructured(customKey, prompt, settings, "gemini-3.5-flash-lite")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!isFirebaseReady()) throw e
+                val primary = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
+                withTimeout(15_000L) {
+                    streamOrUnaryText(
+                        streamFlow = kotlinx.coroutines.flow.flow {
+                            primary.generateContentStream(prompt).collect { emit(it.text) }
+                        },
+                        unaryFallback = { primary.generateContent(prompt).text },
+                        onAccumulated = {}
+                    )
+                }
+            }
+        } else {
+            val primary = createStructuredModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, schema, settings)
+            withTimeout(15_000L) {
+                streamOrUnaryText(
+                    streamFlow = kotlinx.coroutines.flow.flow {
+                        primary.generateContentStream(prompt).collect { emit(it.text) }
+                    },
+                    unaryFallback = { primary.generateContent(prompt).text },
+                    onAccumulated = {}
+                )
+            }
         }
         val obj = parseJsonObjectSafely(jsonStr)
         if (!obj.optBoolean("shouldSave", false)) return null
@@ -1436,4 +1724,54 @@ internal fun sanitizeVoiceTranscript(raw: String): String {
         return ""
     }
     return cleaned
+}
+
+internal fun resolveFallbackChatModel(primaryModel: String): String {
+    val normalized = primaryModel.trim().lowercase()
+    return if (normalized == "gemini-3.5-flash-lite") "gemini-4-hydrogen" else "gemini-3.5-flash-lite"
+}
+
+internal fun buildCustomGeminiModelCandidates(
+    preferred: String,
+    cachedWorking: String? = null
+): List<String> = listOf(
+    cachedWorking?.trim().orEmpty(),
+    preferred.trim(),
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite"
+).filter { it.isNotBlank() }.distinct()
+
+internal fun joinNonThoughtParts(parts: List<Pair<String, Boolean>>): String =
+    buildString {
+        for ((text, isThought) in parts) {
+            if (!isThought && text.isNotEmpty()) append(text)
+        }
+    }.trim()
+
+internal fun parseCustomGeminiReplyText(rawJson: String): String {
+    return runCatching {
+        val root = JSONObject(rawJson)
+        val candidates = root.optJSONArray("candidates") ?: return ""
+        for (c in 0 until candidates.length()) {
+            val parts = candidates.optJSONObject(c)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts") ?: continue
+            val extracted = (0 until parts.length()).mapNotNull { i ->
+                val part = parts.optJSONObject(i) ?: return@mapNotNull null
+                part.optString("text", "") to part.optBoolean("thought", false)
+            }
+            val text = joinNonThoughtParts(extracted)
+            if (text.isNotBlank()) return text
+        }
+        ""
+    }.getOrDefault("")
+}
+
+internal fun extractGoogleRestErrorMessage(rawJson: String, httpCode: Int): String {
+    val parsed = runCatching {
+        JSONObject(rawJson).optJSONObject("error")?.optString("message")?.trim()
+    }.getOrNull()
+    if (!parsed.isNullOrBlank()) return parsed.take(200)
+    return rawJson.take(180).ifBlank { "HTTP $httpCode" }
 }
