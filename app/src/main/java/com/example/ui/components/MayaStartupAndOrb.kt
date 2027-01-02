@@ -701,13 +701,13 @@ fun MayaAnimatedStartupScreen(
     }
     val orbitVoiceLines = remember {
         listOf(
-            "আমি তোমার হয়ে সরাসরি ফোন কল করতে পারি।",
-            "মেসেজ ও হোয়াটসঅ্যাপ লিখতে ও পাঠাতে পারি।",
-            "ইউটিউবে তোমার পছন্দের ভিডিও খুঁজে চালাতে পারি।",
-            "সঠিক সময়ে অ্যালার্ম সেট করে দিতে পারি।",
-            "ফোনের সেটিংস ও অ্যাপ কন্ট্রোল করতে পারি।",
-            "তোমার পছন্দের গান ও অডিও চালাতে পারি।",
-            "তোমার সব জরুরি কাজ মনে করিয়ে দিতে পারি।"
+            "আমি আপনার হয়ে যেকোনো নম্বরে সরাসরি ফোন কল করে দিতে পারি।",
+            "যেকোনো অ্যাপে আপনার হয়ে মেসেজ ও হোয়াটসঅ্যাপ লিখে পাঠাতে পারি।",
+            "আমি ইউটিউবে যেকোনো ভিডিও প্লে করতে পারি আপনার জন্য, বা গান শোনাতে পারি।",
+            "আপনার বলা সঠিক সময়ে অ্যালার্ম সেট করে দিতে পারি।",
+            "আপনার ফোনের সেটিংস ও অ্যাপ খুব সহজে কন্ট্রোল করতে পারি।",
+            "আপনার পছন্দের গান ও মিউজিক খুঁজে চালিয়ে দিতে পারি।",
+            "আপনার সব জরুরি কাজ ও রিমাইন্ডার ঠিক সময়ে মনে করিয়ে দিতে পারি।"
         )
     }
 
@@ -755,7 +755,7 @@ fun MayaAnimatedStartupScreen(
                     "আমি আপনার পার্সোনাল অ্যাসিস্ট্যান্ট, $spokenAssistantName।",
                     4200L
                 )
-                delay(350L)
+                delay(450L)
                 stage = 2
             }
             2 -> {
@@ -764,18 +764,19 @@ fun MayaAnimatedStartupScreen(
                     3600L
                 )
                 visibleFeatureCount = 0
-                delay(250L)
+                delay(350L)
                 stage = 3
             }
             3 -> {
-                val capabilitySummary = "ফোন কল, মেসেজ, হোয়াটসঅ্যাপ, ইউটিউব, অ্যালার্ম, রিমাইন্ডার এবং ফোনের সব কাজ আমি করে দিতে পারি।"
                 for (i in orbitFeatures.indices) {
                     visibleFeatureCount = i + 1
-                    activeFeatureLine = orbitVoiceLines[i]
-                    delay(480L)
+                    val itemLine = orbitVoiceLines[i]
+                    activeFeatureLine = itemLine
+                    // Speak this exact feature's description and wait before revealing the next icon slowly
+                    speakAndWaitSafe(itemLine, 4600L)
+                    delay(520L)
                 }
-                speakAndWaitSafe(capabilitySummary, 5500L)
-                delay(500L)
+                delay(400L)
                 stage = 4
             }
             4 -> {

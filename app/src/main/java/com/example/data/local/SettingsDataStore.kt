@@ -35,6 +35,7 @@ data class ArfinSettings(
     val defaultResponseLanguage: String = "Bengali",
     val themeMode: String = "Light", // Light (Ice HUD), Dark, System
     val assistantName: String = "TURFA",
+    val userCallName: String = "",
     val userGender: String = "Male", // internal legacy field (not shown in onboarding)
     val startupBehavior: String = "Home Orb", // Home Orb, Voice Mode, Chat
     val onboardingCompleted: Boolean = false,
@@ -151,6 +152,7 @@ class SettingsDataStore(private val context: Context) {
                 assistantName = (prefs[KEY_ASSISTANT_NAME] ?: "TURFA").let {
                     if (it.isBlank() || it.equals("ARFIN", ignoreCase = true) || it.equals("ARFIN AI", ignoreCase = true)) "TURFA" else it
                 },
+                userCallName = prefs[KEY_USER_CALL_NAME]?.trim().orEmpty(),
                 startupBehavior = prefs[KEY_STARTUP_BEHAVIOR] ?: "Home Orb",
                 onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
                 setupV2Completed = prefs[KEY_SETUP_V2_COMPLETED] ?: false,
@@ -249,6 +251,7 @@ class SettingsDataStore(private val context: Context) {
                     assistantName = (prefs[KEY_ASSISTANT_NAME] ?: "TURFA").let {
                         if (it.isBlank() || it.equals("ARFIN", ignoreCase = true) || it.equals("ARFIN AI", ignoreCase = true)) "TURFA" else it
                     },
+                    userCallName = prefs[KEY_USER_CALL_NAME]?.trim().orEmpty(),
                     userGender = prefs[KEY_USER_GENDER] ?: "Male",
                     startupBehavior = prefs[KEY_STARTUP_BEHAVIOR] ?: "Home Orb",
                     onboardingCompleted = prefs[KEY_ONBOARDING_COMPLETED] ?: false,
@@ -331,6 +334,7 @@ class SettingsDataStore(private val context: Context) {
                 prefs[KEY_RESPONSE_LANGUAGE] = updated.defaultResponseLanguage
                 prefs[KEY_THEME_MODE] = updated.themeMode
                 prefs[KEY_ASSISTANT_NAME] = updated.assistantName
+                prefs[KEY_USER_CALL_NAME] = updated.userCallName.trim()
                 prefs[KEY_USER_GENDER] = updated.userGender
                 prefs[KEY_STARTUP_BEHAVIOR] = updated.startupBehavior
                 prefs[KEY_ONBOARDING_COMPLETED] = updated.onboardingCompleted
@@ -432,6 +436,7 @@ class SettingsDataStore(private val context: Context) {
         private val KEY_RESPONSE_LANGUAGE = stringPreferencesKey("default_response_language")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_ASSISTANT_NAME = stringPreferencesKey("assistant_name")
+        private val KEY_USER_CALL_NAME = stringPreferencesKey("user_call_name")
         private val KEY_USER_GENDER = stringPreferencesKey("user_gender")
         private val KEY_STARTUP_BEHAVIOR = stringPreferencesKey("startup_behavior")
         private val KEY_ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")

@@ -482,11 +482,13 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             if (!gate.allowed) {
                 voiceManager.stopSpeaking()
                 val warn = gate.denialMessageBn.ifBlank {
-                    "⚠ অপরিচিত কণ্ঠ শনাক্ত হয়েছে — মালিকের কণ্ঠে আবার বলো।"
+                    "🔒 ভয়েস গার্ডিয়ান লক: শুধু অ্যাডমিনের কথা শোনা হবে।"
                 }
                 _voiceBannerMessage.value = warn
                 _speakerStatusNotice.value = warn
-                recordCommandTurn(cleanedPrompt, warn, speakReply = shouldSpeak)
+                if (settings.value.autoListening) {
+                    voiceManager.scheduleHandsFreeRearm(450L)
+                }
                 return
             }
 
@@ -499,6 +501,25 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             if (matchedMacro != null) {
                 handleVoiceTriggeredMacro(matchedMacro, shouldSpeak)
                 runtime.triggerHappyJump("Macro: ${matchedMacro.name}")
+                return
+            }
+
+            // Check if the user is telling TURFA what name to call them
+            com.example.ai.detectAndExtractUserCallName(cleanedPrompt)?.let { newCallName ->
+                settingsStore.updateSettings { it.copy(userCallName = newCallName) }
+                repository.saveMemory(
+                    MemoryFactEntity(
+                        category = "User Profile",
+                        title = "Call Name",
+                        content = "Always address the user as \"$newCallName\".",
+                        source = "User Taught",
+                        isPinned = true
+                    )
+                )
+                val confirmMsg = "ঠিক আছে $newCallName! এখন থেকে আমি তোমাকে $newCallName বলেই ডাকবো।"
+                _voiceBannerMessage.value = confirmMsg
+                runtime.triggerHappyJump("নাম সেট: $newCallName")
+                recordCommandTurn(cleanedPrompt, confirmMsg, speakReply = shouldSpeak)
                 return
             }
 
@@ -533,6 +554,9 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
                 currentMood = curSettings.emotionMood,
                 currentScore = curSettings.emotionScore
             )
+            if (nextEmotion.score > curSettings.emotionScore || nextEmotion.mood.equals("Loving", ignoreCase = true)) {
+                runtime.triggerHappyJump("তোমার কথা ভালো লেগেছে!")
+            }
             if (curSettings.autoFeelingServiceEnabled) {
                 settingsStore.updateSettings {
                     it.copy(
@@ -612,13 +636,8 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
                 maya1ApiKey = maya1Key,
                 customGeminiApiKey = customGeminiKey
             )
-            val normalizedEng = com.example.data.local.normalizeVoiceEngine(emotionalSettings.voiceEngine)
             val activeClone = activeClonedVoice.value
-            val useExternalVoice = (emotionalSettings.clonedVoiceEnabled && activeClone != null && activeClone.remoteVoiceId.isNotBlank()) ||
-                (normalizedEng == "Maya-1 Voice" && emotionalSettings.maya1BackendUrl.isNotBlank()) ||
-                (normalizedEng == "Cartesia" && cartesiaKey.isNotBlank()) ||
-                (normalizedEng == "ElevenLabs" && (elevenLabsKey.isNotBlank() || elevenLabsBackupKey.isNotBlank() || elevenLabsExtraKeys.isNotEmpty()))
-            val usePipelinedGeminiSpeech = shouldSpeak && settings.value.voiceOutputEnabled && !useExternalVoice && !routing.isGeminiPaused
+            val usePipelinedGeminiSpeech = shouldSpeak && settings.value.voiceOutputEnabled && !routing.isGeminiPaused
             val sentenceStreamer = if (usePipelinedGeminiSpeech) com.example.voice.VoiceSentenceStreamer() else null
             val hasMoreQueuedTurns = synchronized(pendingTurnQueue) { pendingTurnQueue.isNotEmpty() }
 
@@ -836,6 +855,9 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         val cur = settings.value
         val customGeminiKey = credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)
         _voiceBannerMessage.value = null
+        if (voiceManager.voiceState.value == com.example.voice.VoiceState.SLEEPING) {
+            voiceManager.wakeUp(speakGreeting = false)
+        }
         // If already recording speech, tapping mic immediately stops & sends it to Gemini!
         if (voiceManager.isFallbackRecording.value) {
             submitCurrentVoiceInput()

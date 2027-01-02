@@ -443,13 +443,13 @@ class ExampleUnitTest {
     @Test
     fun `tts fallback chain and error classification protect against retired models without hiding app check`() {
         val chain = com.example.ai.ttsModelFallbackChain()
-        assertEquals("gemini-3.8-flash-tts", chain.first())
+        assertEquals("gemini-3.1-flash-tts-preview", chain.first())
+        assertTrue(chain.contains("gemini-3.8-flash-tts"))
         assertTrue(chain.contains("gemini-3.8-flash-lite-tts"))
-        assertTrue(chain.contains("gemini-3.1-flash-tts-preview"))
 
         assertEquals(
-            listOf("gemini-3.1-flash-tts-preview", "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"),
-            com.example.ai.prioritizedTtsModels("gemini-3.1-flash-tts-preview")
+            listOf("gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview", "gemini-3.8-flash-lite-tts"),
+            com.example.ai.prioritizedTtsModels("gemini-3.8-flash-tts")
         )
         assertEquals(chain, com.example.ai.prioritizedTtsModels("unknown-model"))
         assertEquals(chain, com.example.ai.prioritizedTtsModels(null))
@@ -1028,6 +1028,17 @@ class ExampleUnitTest {
         assertTrue(com.example.service.isAutoReplySupportedPackage("com.google.android.apps.messaging"))
         assertFalse(com.example.service.isAutoReplySupportedPackage("com.android.calculator2"))
         assertFalse(ArfinSettings().autoReplyEnabled)
+        assertEquals("", ArfinSettings().userCallName)
+    }
+
+    @Test
+    fun `custom user call name extraction recognizes Bengali and English requests`() {
+        assertEquals("বস", com.example.ai.detectAndExtractUserCallName("আমাকে বস বলে ডাকো"))
+        assertEquals("স্যার", com.example.ai.detectAndExtractUserCallName("আমাকে এখন থেকে স্যার বলে ডাকবে"))
+        assertEquals("রাহিম", com.example.ai.detectAndExtractUserCallName("আমার নাম রাহিম"))
+        assertEquals("Boss", com.example.ai.detectAndExtractUserCallName("call me Boss"))
+        assertEquals("Rony", com.example.ai.detectAndExtractUserCallName("My name is Rony"))
+        assertNull(com.example.ai.detectAndExtractUserCallName("আজকের আবহাওয়া কেমন?"))
     }
 }
 

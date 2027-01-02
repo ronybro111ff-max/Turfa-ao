@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -226,8 +227,8 @@ fun TurfaDynamicIsland(
                 shadowElevation = if (expanded) 12.dp else 6.dp,
                 modifier = Modifier
                     .widthIn(
-                        min = if (expanded) 268.dp else 132.dp,
-                        max = if (expanded) 340.dp else 214.dp
+                        min = if (expanded) 268.dp else 124.dp,
+                        max = if (expanded) 340.dp else 168.dp
                     )
                     .animateContentSize(
                         animationSpec = spring(
@@ -237,45 +238,48 @@ fun TurfaDynamicIsland(
                     )
             ) {
                 if (!expanded) {
-                    // Compact iPhone Dynamic Island Pill (34.dp tall)
+                    // Compact iPhone Dynamic Island Pill: Cute girl mascot (left) + Eyes & mouth face (center) + single up/down waveform (right), NO text
                     Row(
                         modifier = Modifier
-                            .height(34.dp)
+                            .height(36.dp)
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
+                        val isActiveWave = isListening || isSpeaking || isMusicPlaying
+                        val waveIntensity = when {
+                            isListening || isSpeaking -> voiceRmsLevel.coerceIn(0.38f, 1f)
+                            isMusicPlaying -> 0.72f
+                            else -> 0.16f
+                        }
+
                         CuteGirlMascotCanvas(
                             mood = mascotMood,
                             voiceRmsLevel = voiceRmsLevel,
                             isBlinking = isBlinking,
-                            sizeDp = 24.dp
+                            sizeDp = 28.dp
                         )
 
-                        Text(
-                            text = compactLabel,
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        DynamicIslandFace(
+                            mood = mascotMood,
+                            voiceRmsLevel = voiceRmsLevel,
+                            isBlinking = isBlinking,
+                            accentColor = borderAccent,
+                            compact = true
                         )
 
-                        if (isListening || isSpeaking || isMusicPlaying) {
+                        if (isActiveWave) {
                             LiveIslandWaveform(
                                 active = true,
-                                intensity = when {
-                                    isListening || isSpeaking -> voiceRmsLevel.coerceIn(0.3f, 1f)
-                                    isMusicPlaying -> 0.72f
-                                    else -> 0.2f
-                                },
+                                intensity = waveIntensity,
                                 color = borderAccent,
-                                widthDp = 20.dp,
-                                heightDp = 14.dp
+                                widthDp = 18.dp,
+                                heightDp = 16.dp,
+                                barCount = 3
                             )
                         } else if (isBusyTask && mascotMood == IslandMascotMood.THINKING) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(11.dp),
+                                modifier = Modifier.size(12.dp),
                                 strokeWidth = 1.6.dp,
                                 color = borderAccent
                             )
@@ -461,7 +465,8 @@ private fun DynamicIslandFace(
     mood: IslandMascotMood,
     voiceRmsLevel: Float,
     isBlinking: Boolean,
-    accentColor: Color
+    accentColor: Color,
+    compact: Boolean = false
 ) {
     val infinite = rememberInfiniteTransition(label = "faceAnim")
     val talkPhase by infinite.animateFloat(
@@ -475,10 +480,22 @@ private fun DynamicIslandFace(
         animationSpec = tween(90),
         label = "blinkScale"
     )
+    val rms = voiceRmsLevel.coerceIn(0f, 1f)
+    val verticalBouncePx = when (mood) {
+        IslandMascotMood.LISTENING -> sin(talkPhase * 1.1f) * (3.5f + rms * 5.5f)
+        IslandMascotMood.SPEAKING -> sin(talkPhase * 1.6f) * (4.0f + rms * 6.5f)
+        IslandMascotMood.DANCING -> -abs(sin(talkPhase * 1.2f)) * 5f
+        IslandMascotMood.HAPPY_JUMP -> -abs(sin(talkPhase * 1.5f)) * 6.5f
+        else -> 0f
+    }
 
     Canvas(
         modifier = Modifier
-            .size(width = 36.dp, height = 22.dp)
+            .size(
+                width = if (compact) 44.dp else 36.dp,
+                height = if (compact) 26.dp else 22.dp
+            )
+            .graphicsLayer { translationY = verticalBouncePx }
             .semantics { contentDescription = "Dynamic Island expressive eyes and mouth" }
     ) {
         val w = size.width
@@ -525,33 +542,48 @@ private fun DynamicIslandFace(
             }
 
             IslandMascotMood.LISTENING -> {
-                // Bright attentive wide eyes looking slightly up/forward
+                // Bright attentive wide eyes + animated mouth reacting up & down to user voice
+                val eyePulse = 1.05f + 0.16f * rms + 0.08f * abs(sin(talkPhase))
                 listOf(leftX, rightX).forEach { cx ->
-                    drawCircle(color = accentColor, radius = eyeR * 1.25f, center = Offset(cx, eyeY))
-                    drawCircle(color = Color.White, radius = eyeR * 0.45f, center = Offset(cx + 1f, eyeY - 1f))
+                    drawOval(
+                        color = accentColor,
+                        topLeft = Offset(cx - eyeR * eyePulse, eyeY - eyeR * eyePulse),
+                        size = Size(eyeR * 2f * eyePulse, eyeR * 2f * eyePulse)
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = eyeR * 0.42f,
+                        center = Offset(cx + 1.2f, eyeY - 1.2f)
+                    )
                 }
-                // Curious "o" listening mouth
-                drawCircle(
-                    color = Color.White.copy(alpha = 0.9f),
-                    radius = w * 0.06f,
-                    center = Offset(w * 0.5f, h * 0.74f),
-                    style = Stroke(width = 2f)
+                val mouthH = (0.14f + rms * 0.24f + 0.10f * abs(sin(talkPhase * 1.3f))).coerceIn(0.12f, 0.36f)
+                val mouthW = 0.18f + 0.08f * abs(sin(talkPhase))
+                drawOval(
+                    color = Color.White.copy(alpha = 0.94f),
+                    topLeft = Offset(w * (0.5f - mouthW / 2f), h * (0.74f - mouthH / 2f)),
+                    size = Size(w * mouthW, h * mouthH)
                 )
             }
 
             IslandMascotMood.SPEAKING -> {
+                val eyeBounce = sin(talkPhase * 1.4f) * (h * 0.04f)
                 listOf(leftX, rightX).forEach { cx ->
                     drawOval(
                         color = accentColor,
-                        topLeft = Offset(cx - eyeR, eyeY - eyeR * eyeScaleY),
-                        size = Size(eyeR * 2f, eyeR * 2f * eyeScaleY)
+                        topLeft = Offset(cx - eyeR * 1.08f, eyeY + eyeBounce - eyeR * eyeScaleY),
+                        size = Size(eyeR * 2.16f, eyeR * 2.08f * eyeScaleY)
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.9f),
+                        radius = eyeR * 0.36f,
+                        center = Offset(cx + 1f, eyeY + eyeBounce - eyeR * 0.28f)
                     )
                 }
-                val wave = (0.14f + voiceRmsLevel.coerceIn(0f, 1f) * 0.20f + 0.08f * abs(sin(talkPhase * 1.4f)))
+                val wave = (0.16f + rms * 0.24f + 0.10f * abs(sin(talkPhase * 1.6f))).coerceIn(0.14f, 0.38f)
                 drawOval(
                     color = Color.White,
-                    topLeft = Offset(w * 0.37f, h * 0.62f),
-                    size = Size(w * 0.26f, h * wave)
+                    topLeft = Offset(w * 0.36f, h * (0.74f - wave / 2f)),
+                    size = Size(w * 0.28f, h * wave)
                 )
             }
 
@@ -873,23 +905,24 @@ private fun LiveIslandWaveform(
     intensity: Float,
     color: Color,
     widthDp: Dp = 28.dp,
-    heightDp: Dp = 20.dp
+    heightDp: Dp = 20.dp,
+    barCount: Int = 5,
+    phaseOffset: Float = 0f
 ) {
     val infinite = rememberInfiniteTransition(label = "islandWave")
     val phase by infinite.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(720, easing = LinearEasing), RepeatMode.Restart),
+        animationSpec = infiniteRepeatable(tween(640, easing = LinearEasing), RepeatMode.Restart),
         label = "wavePhase"
     )
     Canvas(modifier = Modifier.size(width = widthDp, height = heightDp)) {
-        val barCount = 5
-        val gap = 1.8.dp.toPx()
-        val barW = (size.width - gap * (barCount - 1)) / barCount
+        val gap = 2.dp.toPx()
+        val barW = ((size.width - gap * (barCount - 1)) / barCount).coerceAtLeast(2.dp.toPx())
         for (i in 0 until barCount) {
             val wave = if (active) {
-                0.30f + 0.70f * abs(sin(phase + i * 0.85f)) * intensity.coerceIn(0.35f, 1f)
-            } else 0.2f
+                0.24f + 0.76f * abs(sin(phase + phaseOffset + i * 0.95f)) * intensity.coerceIn(0.40f, 1f)
+            } else 0.18f
             val h = (size.height * wave).coerceAtLeast(3.dp.toPx())
             val top = (size.height - h) / 2f
             drawRoundRect(

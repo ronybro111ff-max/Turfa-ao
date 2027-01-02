@@ -18,6 +18,8 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.ai.ArfinAiEngine
@@ -91,6 +93,9 @@ class ArfinVoiceManager(
     private var focusRequest: AudioFocusRequest? = null
 
     private var speechRecognizer: SpeechRecognizer? = null
+    @Volatile private var androidTts: TextToSpeech? = null
+    @Volatile private var androidTtsReady: Boolean = false
+    private var androidTtsRmsJob: Job? = null
 
     private val _voiceState = MutableStateFlow(VoiceState.IDLE)
     val voiceState: StateFlow<VoiceState> = _voiceState.asStateFlow()
@@ -271,10 +276,7 @@ class ArfinVoiceManager(
         "Kore",
         "Aoede",
         "Leda",
-        "Zephyr",
-        "Puck",
-        "Charon",
-        "Fenrir"
+        "Zephyr"
     )
 
     @Volatile private var onSpeechFinishedCallback: (() -> Unit)? = null
@@ -362,138 +364,14 @@ class ArfinVoiceManager(
             return
         }
 
-        val normalizedEngine = normalizeVoiceEngine(settings.voiceEngine)
-        val cleanExtraElevenKeys = currentElevenLabsExtraKeys
-            .filter { it.isNotBlank() && it != elevenLabsApiKey.trim() && it != elevenLabsBackupApiKey.trim() }
-        val hasCartesia = cartesiaApiKey.isNotBlank() && voiceCloneEngine != null
-        val hasElevenPrimary = elevenLabsApiKey.isNotBlank() && voiceCloneEngine != null
-        val hasElevenBackup = voiceCloneEngine != null && (
-            (elevenLabsBackupApiKey.isNotBlank() && elevenLabsBackupApiKey.trim() != elevenLabsApiKey.trim()) ||
-                cleanExtraElevenKeys.isNotEmpty()
-            )
-        val hasMaya1 = settings.maya1BackendUrl.isNotBlank()
         val activeClone = activeClonedVoice?.takeIf { settings.clonedVoiceEnabled }
 
-        // EXCLUSIVE CLONED VOICE PATH: When voice clone is enabled, try clone providers (including backup key) before Gemini Natural
-        if (settings.clonedVoiceEnabled && activeClone != null) {
-            speechJob = scope.launch {
-                val engine = voiceCloneEngine
-                if (engine == null) {
-                    speakViaGeminiNatural(cleanText, settings, activeClone, customGeminiApiKey, onDone)
-                    return@launch
-                }
-                _voiceState.value = VoiceState.PROCESSING
-
-                var remoteId = activeClone.remoteVoiceId.trim()
-                var engineType = activeClone.engineType
-                val sampleFile = File(activeClone.sampleFilePath)
-                if (remoteId.isBlank() && sampleFile.exists() && sampleFile.length() > 0L) {
-                    if (hasCartesia) {
-                        runCatching {
-                            val newId = engine.cloneVoiceWithCartesia(cartesiaApiKey, activeClone.name, sampleFile)
-                            if (newId.isNotBlank()) {
-                                remoteId = newId
-                                engineType = "Cartesia Neural Clone"
-                            }
-                        }
-                    } else if (hasElevenPrimary || hasElevenBackup) {
-                        val cloneKey = elevenLabsApiKey.ifBlank { elevenLabsBackupApiKey }
-                        runCatching {
-                            val newId = engine.cloneVoiceWithElevenLabs(cloneKey, activeClone.name, sampleFile)
-                            if (newId.isNotBlank()) {
-                                remoteId = newId
-                                engineType = "ElevenLabs Neural Clone"
-                            }
-                        }
-                    }
-                }
-
-                if (remoteId.isNotBlank()) {
-                    val preferCartesia = engineType.contains("Cartesia") || (hasCartesia && !hasElevenPrimary && !hasElevenBackup)
-                    val providers = buildList {
-                        if (preferCartesia) {
-                            if (hasCartesia) add(VoiceProviderId.CARTESIA)
-                            if (hasElevenPrimary) add(VoiceProviderId.ELEVENLABS_PRIMARY)
-                            if (hasElevenBackup) add(VoiceProviderId.ELEVENLABS_BACKUP)
-                        } else {
-                            if (hasElevenPrimary) add(VoiceProviderId.ELEVENLABS_PRIMARY)
-                            if (hasElevenBackup) add(VoiceProviderId.ELEVENLABS_BACKUP)
-                            if (hasCartesia) add(VoiceProviderId.CARTESIA)
-                        }
-                    }
-
-                    for (provider in providers) {
-                        try {
-                            if (provider == VoiceProviderId.CARTESIA) {
-                                _activeEngineUsed.value = "Cloned Voice: ${activeClone.name} (Cartesia)"
-                                val outFile = File(context.cacheDir, "cartesia_clone_${System.currentTimeMillis()}.mp3")
-                                engine.synthesizeWithCartesia(
-                                    apiKey = cartesiaApiKey,
-                                    voiceId = remoteId,
-                                    text = cleanText,
-                                    languageCode = settings.voiceLanguage,
-                                    outFile = outFile
-                                )
-                                playAudioFile(outFile, settings, deleteAfterPlay = true, onDone = onDone)
-                                return@launch
-                            } else {
-                                val keyToUse = if (provider == VoiceProviderId.ELEVENLABS_BACKUP) elevenLabsBackupApiKey else elevenLabsApiKey
-                                val label = if (provider == VoiceProviderId.ELEVENLABS_BACKUP) "ElevenLabs #2" else "ElevenLabs"
-                                _activeEngineUsed.value = "Cloned Voice: ${activeClone.name} ($label)"
-                                val outFile = File(context.cacheDir, "el_clone_${System.currentTimeMillis()}.mp3")
-                                engine.synthesizeWithElevenLabs(
-                                    apiKey = keyToUse,
-                                    voiceId = remoteId,
-                                    text = cleanText,
-                                    outFile = outFile,
-                                    speed = settings.voiceSpeed
-                                )
-                                playAudioFile(outFile, settings, deleteAfterPlay = true, onDone = onDone)
-                                return@launch
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Cloned voice synthesis with ${provider.displayLabel} failed: ${e.message}")
-                            markProviderCooldown(provider, e.message.orEmpty())
-                        }
-                    }
-                }
-
-                // Fall back to full non-clone failover chain (Maya-1 -> Gemini Natural)
-                speakViaGeminiNatural(
-                    cleanText = cleanText,
-                    settings = settings,
-                    activeClonedVoice = activeClone,
-                    customGeminiApiKey = customGeminiApiKey,
-                    onDone = onDone
-                )
-            }
-            return
-        }
-
-        // UNIFIED MULTI-API FAILOVER CHAIN:
-        // Automatically rotates across ALL configured voice APIs when one hits its quota/limit/error!
-        val orderedProviders = buildVoiceFailoverOrder(
-            preferredEngine = normalizedEngine,
-            hasCartesia = hasCartesia,
-            hasElevenPrimary = hasElevenPrimary,
-            hasElevenBackup = hasElevenBackup,
-            hasMaya1 = hasMaya1,
-            cooldownsMs = providerCooldownUntilMs.toMap(),
-            nowMs = System.currentTimeMillis()
-        )
-
+        // EXCLUSIVE GEMINI NATURAL + VOICE CLONING PATH (no ElevenLabs / Cartesia / Maya-1 APIs)
         speechJob = scope.launch {
-            speakWithProviderChain(
-                providers = orderedProviders,
+            speakViaGeminiNatural(
                 cleanText = cleanText,
                 settings = settings,
-                activeClonedVoice = activeClonedVoice,
-                elevenLabsApiKey = elevenLabsApiKey,
-                elevenLabsBackupApiKey = elevenLabsBackupApiKey,
-                cartesiaApiKey = cartesiaApiKey,
-                maya1ApiKey = maya1ApiKey,
+                activeClonedVoice = activeClone,
                 customGeminiApiKey = customGeminiApiKey,
                 onDone = onDone
             )
@@ -870,20 +748,197 @@ class ArfinVoiceManager(
         customGeminiApiKey: String,
         onDone: (() -> Unit)?
     ) {
-        try {
-            val ok = trySpeakViaGeminiNatural(cleanText, settings, activeClonedVoice, customGeminiApiKey, "", onDone)
-            if (ok) return
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            _voiceState.value = VoiceState.IDLE
-            _lastError.value = "Gemini Natural Voice এরর: ${e.localizedMessage ?: e.message ?: "আবার চেষ্টা করো"}"
-            finishPlaybackAndMaybeRearm(onDone)
-            return
+        val geminiPaused = aiEngine?.isGeminiPaused(settings) == true
+        if (!geminiPaused) {
+            try {
+                val ok = trySpeakViaGeminiNatural(cleanText, settings, activeClonedVoice, customGeminiApiKey, "", onDone)
+                if (ok) return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Gemini Natural Voice failed, falling back to Android female TTS: ${e.message}")
+            }
+        } else {
+            Log.i(TAG, "Gemini paused (external AI active); speaking via Android female TTS fallback")
         }
-        _voiceState.value = VoiceState.IDLE
-        _lastError.value = "Gemini Natural Voice ইঞ্জিন পাওয়া যায়নি।"
-        finishPlaybackAndMaybeRearm(onDone)
+
+        // Reliable device female voice fallback so TURFA never stays silently muted
+        val fallbackOk = speakViaAndroidTtsFallback(cleanText, settings, onDone)
+        if (!fallbackOk) {
+            _voiceState.value = VoiceState.IDLE
+            _lastError.value = "ভয়েস প্লেব্যাক সাময়িকভাবে অনুপলব্ধ।"
+            finishPlaybackAndMaybeRearm(onDone)
+        }
+    }
+
+    private suspend fun ensureAndroidTtsReady(): TextToSpeech? {
+        val existing = androidTts
+        if (existing != null && androidTtsReady) return existing
+        return kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            val resumed = java.util.concurrent.atomic.AtomicBoolean(false)
+            val ref = java.util.concurrent.atomic.AtomicReference<TextToSpeech?>(null)
+            try {
+                val created = TextToSpeech(context.applicationContext) { status ->
+                    scope.launch {
+                        // Allow constructor assignment to complete before reading ref
+                        if (ref.get() == null) delay(40L)
+                        val readyInstance = ref.get()
+                        if (status == TextToSpeech.SUCCESS && readyInstance != null) {
+                            androidTts = readyInstance
+                            androidTtsReady = true
+                            if (resumed.compareAndSet(false, true)) cont.resumeWith(Result.success(readyInstance))
+                        } else {
+                            androidTtsReady = false
+                            if (resumed.compareAndSet(false, true)) cont.resumeWith(Result.success(null))
+                        }
+                    }
+                }
+                ref.set(created)
+                androidTts = created
+                scope.launch {
+                    delay(2_500L)
+                    if (resumed.compareAndSet(false, true)) {
+                        cont.resumeWith(Result.success(if (androidTtsReady) androidTts else null))
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Android TextToSpeech init failed: ${e.message}")
+                if (resumed.compareAndSet(false, true)) cont.resumeWith(Result.success(null))
+            }
+        }
+    }
+
+    private fun containsBengaliScript(text: String): Boolean =
+        text.any { ch -> ch in '\u0980'..'\u09FF' }
+
+    private fun selectPreferredFemaleVoice(tts: TextToSpeech, targetLocale: Locale): android.speech.tts.Voice? {
+        val voices = runCatching { tts.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+        if (voices.isEmpty()) return null
+        val femaleHints = listOf("female", "woman", "girl", "sfg", "bn-bd-x-ban", "bn-in-x-bnf", "en-us-x-sfg", "en-us-x-tpf", "en-us-x-iob", "hi-in-x-hia", "hi-in-x-hic")
+        val maleHints = listOf("male", "man", "boy", "iom", "tpd", "sfb", "bnc")
+        val langMatches = voices.filter {
+            it.locale.language.equals(targetLocale.language, ignoreCase = true) && !it.isNetworkConnectionRequired
+        }.ifEmpty {
+            voices.filter { it.locale.language.equals(targetLocale.language, ignoreCase = true) }
+        }
+        val pool = langMatches.ifEmpty { voices }
+        return pool.firstOrNull { v ->
+            val name = v.name.lowercase(Locale.ROOT)
+            val feats = v.features.joinToString(" ").lowercase(Locale.ROOT)
+            femaleHints.any { it in name || it in feats } && maleHints.none { "-$it" in name || " $it" in name || "_$it" in name }
+        } ?: pool.firstOrNull { v ->
+            val name = v.name.lowercase(Locale.ROOT)
+            maleHints.none { it in name }
+        } ?: pool.firstOrNull()
+    }
+
+    private suspend fun speakViaAndroidTtsFallback(
+        cleanText: String,
+        settings: ArfinSettings,
+        onDone: (() -> Unit)?
+    ): Boolean {
+        val tts = ensureAndroidTtsReady() ?: return false
+        val wantsBengali = containsBengaliScript(cleanText) || settings.voiceLanguage.startsWith("bn", ignoreCase = true)
+        val targetLocale = when {
+            wantsBengali -> Locale("bn", "BD")
+            settings.voiceLanguage.startsWith("hi", ignoreCase = true) -> Locale("hi", "IN")
+            else -> Locale.US
+        }
+        var activeLocale = targetLocale
+        var langResult = runCatching { tts.setLanguage(activeLocale) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
+        if ((langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) && wantsBengali) {
+            activeLocale = Locale("bn", "IN")
+            langResult = runCatching { tts.setLanguage(activeLocale) }.getOrDefault(TextToSpeech.LANG_MISSING_DATA)
+        }
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            activeLocale = Locale.US
+            runCatching { tts.setLanguage(activeLocale) }
+        }
+        val preferredVoice = selectPreferredFemaleVoice(tts, activeLocale)
+        if (preferredVoice != null) {
+            runCatching { tts.voice = preferredVoice }
+        }
+        val isTaggedFemale = preferredVoice?.let { v ->
+            val name = v.name.lowercase(Locale.ROOT)
+            val feats = v.features.joinToString(" ").lowercase(Locale.ROOT)
+            "female" in name || "female" in feats || "sfg" in name || "bnf" in name || "tpf" in name || "hia" in name
+        } == true
+        val pitchBoost = if (isTaggedFemale) {
+            settings.voicePitch.coerceIn(0.95f, 1.35f)
+        } else {
+            (settings.voicePitch * 1.14f).coerceIn(1.08f, 1.38f)
+        }
+        runCatching {
+            tts.setPitch(pitchBoost)
+            tts.setSpeechRate(settings.voiceSpeed.coerceIn(0.75f, 1.45f))
+        }
+        val utteranceId = "turfa_tts_${UUID.randomUUID()}"
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        _activeEngineUsed.value = "TURFA Voice (Backup)"
+        _lastError.value = null
+        _voiceState.value = VoiceState.SPEAKING
+        markVoiceActivity()
+        androidTtsRmsJob?.cancel()
+        androidTtsRmsJob = scope.launch {
+            var tick = 0
+            while (!finished.get()) {
+                _rmsLevel.value = 0.35f + 0.45f * abs(kotlin.math.sin(tick * 0.65f))
+                tick++
+                delay(75L)
+            }
+            _rmsLevel.value = 0f
+        }
+        return try {
+            kotlinx.coroutines.suspendCancellableCoroutine<Boolean> { cont ->
+                tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {
+                        _voiceState.value = VoiceState.SPEAKING
+                    }
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId && finished.compareAndSet(false, true)) {
+                            cont.resumeWith(Result.success(true))
+                        }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId && finished.compareAndSet(false, true)) {
+                            cont.resumeWith(Result.success(false))
+                        }
+                    }
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == utteranceId && finished.compareAndSet(false, true)) {
+                            cont.resumeWith(Result.success(false))
+                        }
+                    }
+                })
+                cont.invokeOnCancellation {
+                    finished.set(true)
+                    runCatching { tts.stop() }
+                }
+                val params = Bundle().apply {
+                    putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, settings.voiceVolume.coerceIn(0.2f, 1.0f))
+                }
+                val queued = tts.speak(cleanText.take(1800), TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+                if (queued != TextToSpeech.SUCCESS && finished.compareAndSet(false, true)) {
+                    cont.resumeWith(Result.success(false))
+                }
+            }.also { ok ->
+                finished.set(true)
+                androidTtsRmsJob?.cancel()
+                _rmsLevel.value = 0f
+                _voiceState.value = VoiceState.IDLE
+                if (ok) {
+                    markVoiceActivity()
+                    finishPlaybackAndMaybeRearm(onDone)
+                }
+            }
+        } catch (e: CancellationException) {
+            finished.set(true)
+            androidTtsRmsJob?.cancel()
+            _rmsLevel.value = 0f
+            runCatching { tts.stop() }
+            throw e
+        }
     }
 
     /**
@@ -1087,47 +1142,21 @@ class ArfinVoiceManager(
                         )
                     }
                     if (snapshot != null && snapshot.text.isNotBlank()) {
-                        val hasCartesia = currentCartesiaKey.isNotBlank() && voiceCloneEngine != null
-                        val hasElevenPrimary = currentElevenLabsKey.isNotBlank() && voiceCloneEngine != null
-                        val hasElevenBackup = voiceCloneEngine != null && (
-                            (currentElevenLabsBackupKey.isNotBlank() && currentElevenLabsBackupKey.trim() != currentElevenLabsKey.trim()) ||
-                                currentElevenLabsExtraKeys.any { it.isNotBlank() && it != currentElevenLabsKey.trim() }
-                            )
-                        val hasMaya1 = snapshot.settings.maya1BackendUrl.isNotBlank()
-                        val externalFallbacks = buildVoiceFailoverOrder(
-                            preferredEngine = normalizeVoiceEngine(snapshot.settings.voiceEngine),
-                            hasCartesia = hasCartesia,
-                            hasElevenPrimary = hasElevenPrimary,
-                            hasElevenBackup = hasElevenBackup,
-                            hasMaya1 = hasMaya1,
-                            cooldownsMs = providerCooldownUntilMs.toMap(),
-                            nowMs = System.currentTimeMillis()
-                        ).filter { it != VoiceProviderId.GEMINI_NATURAL }
-
-                        if (externalFallbacks.isNotEmpty()) {
-                            markProviderCooldown(VoiceProviderId.GEMINI_NATURAL, lastStreamedTtsError.orEmpty())
-                            synchronized(streamLock) {
-                                if (mySession == streamedSessionId) {
-                                    streamedOnDone = null
-                                    streamedReplyOpen = false
-                                    streamedConsumerExiting = false
-                                    streamedTexts.clear()
-                                }
+                        synchronized(streamLock) {
+                            if (mySession == streamedSessionId) {
+                                streamedOnDone = null
+                                streamedReplyOpen = false
+                                streamedConsumerExiting = false
+                                streamedTexts.clear()
                             }
-                            fallbackHandled = true
-                            Log.w(TAG, "Streamed Gemini Natural failed; auto-switching to ${externalFallbacks.first().displayLabel}")
-                            speakWithProviderChain(
-                                providers = externalFallbacks,
-                                cleanText = snapshot.text,
-                                settings = snapshot.settings,
-                                activeClonedVoice = currentClonedVoice,
-                                elevenLabsApiKey = currentElevenLabsKey,
-                                elevenLabsBackupApiKey = currentElevenLabsBackupKey,
-                                cartesiaApiKey = currentCartesiaKey,
-                                maya1ApiKey = currentMaya1Key,
-                                customGeminiApiKey = snapshot.apiKey,
-                                onDone = snapshot.onDone
-                            )
+                        }
+                        fallbackHandled = true
+                        Log.w(TAG, "Streamed Gemini Natural failed; falling back to Android female TTS")
+                        val ok = speakViaAndroidTtsFallback(snapshot.text, snapshot.settings, snapshot.onDone)
+                        if (!ok) {
+                            _voiceState.value = VoiceState.IDLE
+                            _lastError.value = "Gemini Natural Voice এরর: ${lastStreamedTtsError ?: "আবার চেষ্টা করো"}"
+                            finishPlaybackAndMaybeRearm(snapshot.onDone)
                         }
                     }
                 }
@@ -1558,6 +1587,9 @@ class ArfinVoiceManager(
         cancelStreamedQueueOnly()
         speechJob?.cancel()
         speechJob = null
+        androidTtsRmsJob?.cancel()
+        androidTtsRmsJob = null
+        runCatching { androidTts?.stop() }
         stopSpeechRmsMonitor()
         onSpeechFinishedCallback = null
         releaseAudioOutputs()
@@ -1768,7 +1800,7 @@ class ArfinVoiceManager(
                     autoStopOnSilence = autoStopOnSilence,
                     maxDurationMs = if (autoStopOnSilence) 18_000L else 30_000L,
                     silenceWaitMs = 6_500L,
-                    endOfSpeechSilenceMs = 1_250L,
+                    endOfSpeechSilenceMs = 950L,
                     onRmsNormalized = { norm ->
                         if (mySession == recordingSessionId) {
                             _rmsLevel.value = norm
@@ -1860,7 +1892,7 @@ class ArfinVoiceManager(
 
         transcribeJob = scope.launch {
             try {
-                val transcript = kotlinx.coroutines.withTimeout(14_000L) {
+                val transcript = kotlinx.coroutines.withTimeout(8_000L) {
                     engine.transcribeAudioClip(
                         audioBytes = wavBytes,
                         mimeType = "audio/wav",
@@ -2229,6 +2261,13 @@ class ArfinVoiceManager(
 
     fun release() {
         speechJob?.cancel()
+        androidTtsRmsJob?.cancel()
+        runCatching {
+            androidTts?.stop()
+            androidTts?.shutdown()
+        }
+        androidTts = null
+        androidTtsReady = false
         stopFallbackRecorderOnly()
         speakerCapture.requestCancel()
         releaseAudioOutputs()

@@ -382,9 +382,14 @@ class ArfinAiEngine(
             ""
         }
 
+        val callNameRule = settings.userCallName.trim().takeIf { it.isNotBlank() }?.let { callName ->
+            "USER CALL-NAME RULE (MANDATORY): Always warmly address the user as \"$callName\" in your replies."
+        } ?: ""
+
         return """
             You are ${settings.assistantName} (TURFA), a warm, intelligent personal AI voice assistant running with a FEMALE voice profile.
             CRITICAL IDENTITY RULE: Never say you are Gemini, Google, or any other third-party AI model unless the user explicitly asks which engine is selected.
+            $callNameRule
             $introRule
             $matureRule
             CODING & WRITING EXPERTISE:
@@ -1635,8 +1640,8 @@ class ArfinAiEngine(
         outer@ for ((index, modelName) in modelsToTry.withIndex()) {
             val perAttemptTimeoutMs = if (index == 0 && lastWorkingTtsModel == modelName) 14_000L else 9_000L
             val attemptPlans = buildList {
-                if (normalizedLang != null) add(cleanText to normalizedLang)
                 add(cleanText to null)
+                if (normalizedLang != null) add(cleanText to normalizedLang)
             }
             for ((promptCandidate, langCandidate) in attemptPlans) {
                 try {
@@ -1700,7 +1705,7 @@ class ArfinAiEngine(
         apiKey: String,
         promptText: String,
         voiceName: String,
-        ttsModel: String = "gemini-3.8-flash-tts"
+        ttsModel: String = "gemini-3.1-flash-tts-preview"
     ): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
         val bodyObj = JSONObject().apply {
             put("contents", JSONArray().put(JSONObject().apply {
@@ -1787,9 +1792,9 @@ internal fun buildGeminiTtsPrompt(deliveryHint: String, transcript: String): Str
 }
 
 internal fun ttsModelFallbackChain(): List<String> = listOf(
+    "gemini-3.1-flash-tts-preview",
     "gemini-3.8-flash-tts",
-    "gemini-3.8-flash-lite-tts",
-    "gemini-3.1-flash-tts-preview"
+    "gemini-3.8-flash-lite-tts"
 )
 
 internal fun prioritizedTtsModels(preferred: String?): List<String> {
@@ -1949,6 +1954,34 @@ fun detectAndExtractTeachRule(prompt: String): Pair<String, String>? {
             val content = if (isWholeRule) clean else body
             val title = content.take(36).trim()
             return title to content
+        }
+    }
+    return null
+}
+
+/**
+ * Extracts a requested call-name / nickname when the user asks TURFA what to call them
+ * (e.g., "আমাকে বস বলে ডাকো", "আমাকে স্যার বলে ডাকবে", "call me Boss", "my name is Rahim").
+ */
+fun detectAndExtractUserCallName(prompt: String): String? {
+    val clean = prompt.trim()
+    if (clean.length < 4 || clean.length > 80) return null
+    val patterns = listOf(
+        Regex("""(?:আমাকে|আমারে)\s+(?:এখন\s+থেকে\s+)?(.+?)\s+(?:বলে\s+)?(?:ডাকো|ডাকবে|ডাকবেন|বলো|বলবে|বলবেন)"""),
+        Regex("""(?:আমার\s+নাম)\s+(?:হলো|হল)?\s*([^\s,।!?]+(?:\s+[^\s,।!?]+)?)"""),
+        Regex("""\b(?:call\s+me|address\s+me\s+as|you\s+can\s+call\s+me)\s+([A-Za-z0-9\u0980-\u09FF][A-Za-z0-9\u0980-\u09FF\s'-]{0,28})$""", RegexOption.IGNORE_CASE),
+        Regex("""\bmy\s+name\s+is\s+([A-Za-z0-9\u0980-\u09FF][A-Za-z0-9\u0980-\u09FF\s'-]{0,28})$""", RegexOption.IGNORE_CASE)
+    )
+    for (p in patterns) {
+        val m = p.find(clean) ?: continue
+        val candidate = m.groupValues.getOrNull(1)
+            ?.trim()
+            ?.trim('"', '\'', '.', ',', '।', '!', '?')
+            ?.replace(Regex("""\s+(?:বলে|না|please)$""", RegexOption.IGNORE_CASE), "")
+            ?.trim()
+            .orEmpty()
+        if (candidate.isNotBlank() && candidate.length in 1..28) {
+            return candidate
         }
     }
     return null

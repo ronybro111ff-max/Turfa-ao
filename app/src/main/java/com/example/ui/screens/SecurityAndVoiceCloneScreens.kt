@@ -54,12 +54,6 @@ fun ArfinVoiceCloneScreen(
 
     var voiceName by remember { mutableStateOf("My Custom Voice") }
     var testPhrase by remember { mutableStateOf("") }
-    var cartesiaKey by remember {
-        mutableStateOf(mainViewModel.credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY))
-    }
-    var elevenLabsKey by remember {
-        mutableStateOf(mainViewModel.credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY))
-    }
     var micNotice by remember { mutableStateOf<String?>(null) }
 
     val audioPicker = rememberLauncherForActivityResult(
@@ -142,17 +136,16 @@ fun ArfinVoiceCloneScreen(
 
                         VoiceWaveformBars(voiceState = voiceState, rmsLevel = rmsLevel)
 
-                        val hasCloneKey = cartesiaKey.isNotBlank() || elevenLabsKey.isNotBlank()
                         Surface(
-                            color = if (hasCloneKey) ArfinEmerald.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                            color = if (activeClonedVoice != null) ArfinEmerald.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = if (hasCloneKey) {
-                                    "Neural Timbre Cloning Ready (Cartesia Sonic-3 & ElevenLabs). তোমার অডিও স্যাম্পল দিয়ে সরাসরি তোমার ভয়েস তৈরি হবে, কোনো ওয়েবসাইট ক্যারেক্টার নয়।"
+                                text = if (activeClonedVoice != null) {
+                                    "ক্লোন ভয়েস প্রোফাইল প্রস্তুত: ${activeClonedVoice?.name}। কোনো অতিরিক্ত ভয়েস API Key ছাড়াই কাজ করবে।"
                                 } else {
-                                    "নিচে Cartesia Key (sk_car_...) বা ElevenLabs Key বসালে সরাসরি তোমার ভয়েসে কথা বলবে।"
+                                    "নিচে অডিও আপলোড বা রেকর্ড করে তোমার ভয়েস প্রোফাইল তৈরি করো — কোনো অতিরিক্ত API Key প্রয়োজন নেই।"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier.padding(10.dp)
@@ -258,66 +251,7 @@ fun ArfinVoiceCloneScreen(
                 }
             }
 
-            // Step 2: Neural Cloning Cloud Keys (Cartesia & ElevenLabs)
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("2. Neural Timbre Cloning Keys (Optional)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(
-                            "Cartesia Sonic-3 (sk_car_...) বা ElevenLabs API Key দিলে আপনার অডিও স্যাম্পল দিয়ে সরাসরি আপনার পার্সোনাল ক্লোন ভয়েস তৈরি হবে — কোনো ওয়েবসাইট ক্যারেক্টার ব্যবহার হবে না।",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        // Cartesia Key Input
-                        OutlinedTextField(
-                            value = cartesiaKey,
-                            onValueChange = { cartesiaKey = it },
-                            label = { Text("Cartesia API Key (sk_car_...)") },
-                            placeholder = { Text("sk_car_...") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("voice_clone_cartesia_key_input")
-                        )
-                        OutlinedButton(
-                            onClick = { mainViewModel.saveCartesiaCloneKey(cartesiaKey) },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("voice_clone_save_cartesia_key_button")
-                        ) {
-                            Icon(Icons.Default.Lock, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save Cartesia Key (Sonic-3 Clone)")
-                        }
-
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-
-                        // ElevenLabs Key Input
-                        OutlinedTextField(
-                            value = elevenLabsKey,
-                            onValueChange = { elevenLabsKey = it },
-                            label = { Text("ElevenLabs Clone API Key") },
-                            placeholder = { Text("sk_...") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth().testTag("voice_clone_elevenlabs_key_input")
-                        )
-                        OutlinedButton(
-                            onClick = { mainViewModel.saveElevenLabsCloneKey(elevenLabsKey) },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("voice_clone_save_key_button")
-                        ) {
-                            Icon(Icons.Default.Lock, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save ElevenLabs Clone Key")
-                        }
-                    }
-                }
-            }
-
-            // Step 3: Speak Test Phrase
+            // Step 2: Speak Test Phrase
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -326,7 +260,7 @@ fun ArfinVoiceCloneScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("3. Audition Cloned Voice", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("2. Audition Cloned Voice", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         OutlinedTextField(
                             value = testPhrase,
                             onValueChange = { testPhrase = it },

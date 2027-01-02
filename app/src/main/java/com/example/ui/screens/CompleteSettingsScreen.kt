@@ -45,7 +45,6 @@ import android.app.Activity
 import com.example.ui.components.AutoSaveIndicatorBadge
 import com.example.viewmodel.ArfinMainViewModel
 import com.example.viewmodel.ArfinWorkspaceViewModel
-import com.example.voice.Maya1ConnectionStatus
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -70,16 +69,9 @@ fun CompleteSettingsScreen(
     val voiceCloneStatus by mainViewModel.voiceCloneStatus.collectAsStateWithLifecycle()
     val errorLogs by workspaceViewModel.errorLogs.collectAsStateWithLifecycle()
     val isVoiceBgRunning by mainViewModel.isVoiceServiceRunning.collectAsStateWithLifecycle()
-    val maya1Status by mainViewModel.maya1Status.collectAsStateWithLifecycle()
     val activeSpeechEngine by mainViewModel.activeSpeechEngineLabel.collectAsStateWithLifecycle()
     val liveVoiceState by mainViewModel.voiceState.collectAsStateWithLifecycle()
     val liveVoiceBanner by mainViewModel.voiceBannerMessage.collectAsStateWithLifecycle()
-    val elevenLabsVoices by mainViewModel.elevenLabsVoices.collectAsStateWithLifecycle()
-    val elevenLabsConnecting by mainViewModel.elevenLabsConnecting.collectAsStateWithLifecycle()
-    val elevenLabsStatus by mainViewModel.elevenLabsStatus.collectAsStateWithLifecycle()
-    val cartesiaVoices by mainViewModel.cartesiaVoices.collectAsStateWithLifecycle()
-    val cartesiaConnecting by mainViewModel.cartesiaConnecting.collectAsStateWithLifecycle()
-    val cartesiaStatus by mainViewModel.cartesiaStatus.collectAsStateWithLifecycle()
 
     val accConnected by ArfinAccessibilityService.isConnected.collectAsStateWithLifecycle()
     val notifConnected by ArfinNotificationListenerService.isConnected.collectAsStateWithLifecycle()
@@ -91,12 +83,7 @@ fun CompleteSettingsScreen(
     var vercelToken by remember { mutableStateOf(workspaceViewModel.credentialStore.getSecret(SecureCredentialStore.KEY_VERCEL_TOKEN)) }
     var pcToken by remember { mutableStateOf(workspaceViewModel.credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_BRIDGE_TOKEN)) }
     var smartToken by remember { mutableStateOf(workspaceViewModel.credentialStore.getSecret(SecureCredentialStore.KEY_SMART_HOME_TOKEN)) }
-    var cartesiaKey by remember { mutableStateOf(workspaceViewModel.credentialStore.getSecret(SecureCredentialStore.KEY_CARTESIA_API_KEY)) }
-    var elevenLabsKey by remember { mutableStateOf(workspaceViewModel.credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_API_KEY)) }
-    var elevenLabsCloneKey by remember { mutableStateOf(workspaceViewModel.credentialStore.getSecret(SecureCredentialStore.KEY_ELEVENLABS_CLONE_API_KEY)) }
     var customGeminiKey by remember { mutableStateOf(workspaceViewModel.credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)) }
-    var maya1BackendUrl by remember(settings.maya1BackendUrl) { mutableStateOf(settings.maya1BackendUrl) }
-    var maya1Key by remember { mutableStateOf(workspaceViewModel.credentialStore.getSecret(SecureCredentialStore.KEY_MAYA1_API_KEY)) }
     var cloneVoiceName by remember { mutableStateOf("My Cloned Voice") }
     var guardianPin by remember { mutableStateOf("") }
     var enrollName by remember { mutableStateOf("Primary Owner") }
@@ -264,6 +251,15 @@ fun CompleteSettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("settings_assistant_name_input")
                     )
+                    var userCallName by remember(settings.userCallName) { mutableStateOf(settings.userCallName) }
+                    OutlinedTextField(
+                        value = userCallName,
+                        onValueChange = { userCallName = it; save { s -> s.copy(userCallName = it.trim()) } },
+                        label = { Text("তোমাকে কী নামে ডাকবো (Call Name)") },
+                        placeholder = { Text("বস / স্যার / ভাইয়া / তোমার নাম") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_user_call_name_input")
+                    )
                     SettingsChoiceRow("App Language", listOf("English", "Bengali", "Hindi"), settings.appLanguage) { v -> save { it.copy(appLanguage = v) } }
                     SettingsChoiceRow("Default Response Language", listOf("Auto-Detect", "English", "Bengali", "Hindi"), settings.defaultResponseLanguage) { v -> save { it.copy(defaultResponseLanguage = v) } }
                     SettingsChoiceRow("Theme Mode", listOf("Light", "Dark", "Black", "System"), settings.themeMode) { v -> save { it.copy(themeMode = v) } }
@@ -271,9 +267,9 @@ fun CompleteSettingsScreen(
                 }
             }
 
-            // B. VOICE SETTINGS (GEMINI NATURAL, MAYA-1, CARTESIA & ELEVENLABS)
+            // B. VOICE SETTINGS (GEMINI NATURAL & VOICE CLONING)
             item {
-                SettingsSectionCard("B", "B. Voice Engine", "Gemini Natural (Permanent), Maya-1, Cartesia & ElevenLabs", expandedSection == "B", { expandedSection = if (expandedSection == "B") "" else "B" }) {
+                SettingsSectionCard("B", "B. Voice Engine", "Gemini Natural Voice ও Voice Cloning", expandedSection == "B", { expandedSection = if (expandedSection == "B") "" else "B" }) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -303,17 +299,7 @@ fun CompleteSettingsScreen(
                     SettingsToggleRow("Orb & Particle Effects", settings.particleEffectsEnabled) { c ->
                         save { it.copy(particleEffectsEnabled = c, orbAnimationsEnabled = c) }
                     }
-                    val normalizedVoiceEngine = normalizeVoiceEngine(settings.voiceEngine)
-                    SettingsChoiceRow(
-                        "Speech Engine",
-                        listOf("Gemini Natural", "Maya-1 Voice", "Cartesia", "ElevenLabs"),
-                        normalizedVoiceEngine
-                    ) { v ->
-                        save { it.copy(voiceEngine = v, clonedVoiceEnabled = false) }
-                    }
-
-                    // Gemini Natural Voice Card (Zero API key required via Firebase AI Logic)
-                    val isGeminiNaturalActive = normalizedVoiceEngine == "Gemini Natural"
+                    val isGeminiNaturalActive = !settings.clonedVoiceEnabled
                     val geminiNaturalTint = if (isGeminiNaturalActive) com.example.ui.theme.ArfinEmerald else MaterialTheme.colorScheme.primary
                     val geminiVoices = remember {
                         listOf("Kore", "Aoede", "Leda", "Zephyr")
@@ -414,279 +400,6 @@ fun CompleteSettingsScreen(
                         }
                     }
 
-                    // Direct Maya-1 Neural Voice Connection Card
-                    val maya1Tint = when (maya1Status) {
-                        is Maya1ConnectionStatus.Connected -> com.example.ui.theme.ArfinEmerald
-                        is Maya1ConnectionStatus.Checking -> MaterialTheme.colorScheme.primary
-                        is Maya1ConnectionStatus.Unavailable -> MaterialTheme.colorScheme.error
-                        is Maya1ConnectionStatus.NotConfigured -> MaterialTheme.colorScheme.outline
-                    }
-                    val maya1StatusText = when (val s = maya1Status) {
-                        is Maya1ConnectionStatus.Connected -> "✓ ${s.detail}"
-                        is Maya1ConnectionStatus.Checking -> "কানেকশন টেস্ট করা হচ্ছে..."
-                        is Maya1ConnectionStatus.Unavailable -> "সংযোগ ব্যর্থ: ${s.reason}"
-                        is Maya1ConnectionStatus.NotConfigured -> "মায়া-১ ব্যাকএন্ড URL কনফিগার করা হয়নি"
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, maya1Tint.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth().testTag("settings_maya1_card")
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = maya1Tint, modifier = Modifier.size(18.dp))
-                                Text("Maya-1 Neural Voice (Cloud & Self-Hosted API)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            }
-                            Text(maya1StatusText, style = MaterialTheme.typography.labelMedium, color = maya1Tint, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "আপনার নিজস্ব API এন্ডপয়েন্ট URL অথবা অফিশিয়াল ক্লাউড এন্ডপয়েন্ট দিন (ঐচ্ছিক)।",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            // Endpoint URL Input
-                            OutlinedTextField(
-                                value = maya1BackendUrl,
-                                onValueChange = { maya1BackendUrl = it },
-                                label = { Text("Maya-1 Endpoint URL (/tts বা /health)") },
-                                placeholder = { Text("https://YOUR_DOMAIN/tts") },
-                                trailingIcon = {
-                                    IconButton(onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                                        if (clip.isNotBlank()) maya1BackendUrl = clip
-                                    }) {
-                                        Icon(Icons.Default.ContentPaste, contentDescription = "Paste Maya-1 URL")
-                                    }
-                                },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("settings_maya1_url_input")
-                            )
-
-                            // Preset Buttons Row
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                FilterChip(
-                                    selected = maya1BackendUrl.contains("mayaresearch.ai"),
-                                    onClick = { maya1BackendUrl = "https://tts.mayaresearch.ai/v1/tts" },
-                                    label = { Text("Official Cloud", fontSize = 11.sp) }
-                                )
-                                FilterChip(
-                                    selected = maya1BackendUrl.contains("10.0.2.2") || maya1BackendUrl.contains("localhost"),
-                                    onClick = { maya1BackendUrl = "http://10.0.2.2:8000/tts" },
-                                    label = { Text("Localhost:8000", fontSize = 11.sp) }
-                                )
-                            }
-
-                            // API Key Input
-                            OutlinedTextField(
-                                value = maya1Key,
-                                onValueChange = { maya1Key = it },
-                                label = { Text("Maya API Key (Bearer Token)") },
-                                placeholder = { Text("maya_live_...") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                                        if (clip.isNotBlank()) maya1Key = clip
-                                    }) {
-                                        Icon(Icons.Default.ContentPaste, contentDescription = "Paste Maya-1 Key")
-                                    }
-                                },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("settings_maya1_key_input")
-                            )
-
-                            if (maya1Status is Maya1ConnectionStatus.Checking) {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-
-                            // Connect & Audition Buttons
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(
-                                    onClick = { mainViewModel.testMaya1Backend(maya1BackendUrl, maya1Key) },
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_maya1_connect_button")
-                                ) {
-                                    Text("Connect & Test")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        mainViewModel.activateMaya1Voice(maya1BackendUrl, maya1Key)
-                                        statusNotice = "মায়া-১ ভয়েস ইঞ্জিন সক্রিয় ও সেভ করা হয়েছে!"
-                                    },
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_maya1_save_button")
-                                ) {
-                                    Text("Save & Activate")
-                                }
-                            }
-
-                            OutlinedButton(
-                                onClick = { mainViewModel.testMaya1Voice() },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_maya1_test_voice_button")
-                            ) {
-                                Icon(Icons.Default.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Audition Voice / টেস্ট শুনুন")
-                            }
-                        }
-                    }
-
-                    // Direct Cartesia Voice Connection Card
-                    val carHasKey = com.example.voice.resolveCartesiaApiKey(cartesiaKey).isNotBlank()
-                    val carTint = when {
-                        cartesiaStatus.startsWith("✓") -> com.example.ui.theme.ArfinEmerald
-                        cartesiaStatus.startsWith("সংযোগ ব্যর্থ") -> MaterialTheme.colorScheme.error
-                        carHasKey -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.outline
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, carTint.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth().testTag("settings_cartesia_direct_card")
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Default.GraphicEq, contentDescription = null, tint = carTint, modifier = Modifier.size(18.dp))
-                                Text("Cartesia Direct Voice (Sonic-3)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            }
-                            Text(cartesiaStatus, style = MaterialTheme.typography.labelMedium, color = carTint, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "AI Studio Secrets প্যানেলে CARTESIA_API_KEY যোগ করুন অথবা নিচে আপনার API Key বসিয়ে Connect চাপুন।",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            OutlinedTextField(
-                                value = cartesiaKey,
-                                onValueChange = { cartesiaKey = it },
-                                label = { Text("Cartesia API Key (X-API-Key)") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                                        if (clip.isNotBlank()) cartesiaKey = clip
-                                    }) {
-                                        Icon(Icons.Default.ContentPaste, contentDescription = "Paste Cartesia Key")
-                                    }
-                                },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("settings_cartesia_direct_input")
-                            )
-                            if (cartesiaConnecting) {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(
-                                    onClick = { mainViewModel.connectAndTestCartesia(cartesiaKey) },
-                                    enabled = !cartesiaConnecting,
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_cartesia_connect_button")
-                                ) {
-                                    Text(if (cartesiaConnecting) "Connecting..." else "Connect & Test")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        mainViewModel.saveCartesiaKey(cartesiaKey)
-                                        statusNotice = "Cartesia সেভ ও চালু করা হয়েছে।"
-                                    },
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_cartesia_save_button")
-                                ) {
-                                    Text("Save Key")
-                                }
-                            }
-                            if (cartesiaVoices.isNotEmpty()) {
-                                Text("Your Cartesia Voices", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(cartesiaVoices, key = { it.voiceId }) { voiceOpt ->
-                                        FilterChip(
-                                            selected = settings.cartesiaVoiceId == voiceOpt.voiceId,
-                                            onClick = { mainViewModel.selectCartesiaVoice(voiceOpt.voiceId, voiceOpt.name) },
-                                            label = { Text(voiceOpt.name) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Direct ElevenLabs Voice Connection Card
-                    val elHasKey = com.example.voice.resolveElevenLabsApiKey(elevenLabsKey).isNotBlank()
-                    val elTint = when {
-                        elevenLabsStatus.startsWith("✓") -> com.example.ui.theme.ArfinEmerald
-                        elevenLabsStatus.startsWith("সংযোগ ব্যর্থ") -> MaterialTheme.colorScheme.error
-                        elHasKey -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.outline
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, elTint.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth().testTag("settings_elevenlabs_direct_card")
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = elTint, modifier = Modifier.size(18.dp))
-                                Text("ElevenLabs Direct Voice (Multilingual v2)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                            }
-                            Text(elevenLabsStatus, style = MaterialTheme.typography.labelMedium, color = elTint, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "AI Studio Secrets প্যানেলে ELEVENLABS_API_KEY যোগ করুন অথবা নিচে আপনার xi-api-key বসিয়ে Connect চাপুন।",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            OutlinedTextField(
-                                value = elevenLabsKey,
-                                onValueChange = { elevenLabsKey = it },
-                                label = { Text("ElevenLabs API Key (xi-api-key)") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                trailingIcon = {
-                                    IconButton(onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                                        if (clip.isNotBlank()) elevenLabsKey = clip
-                                    }) {
-                                        Icon(Icons.Default.ContentPaste, contentDescription = "Paste ElevenLabs Key")
-                                    }
-                                },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("settings_elevenlabs_direct_input")
-                            )
-                            if (elevenLabsConnecting) {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                Button(
-                                    onClick = { mainViewModel.connectAndTestElevenLabs(elevenLabsKey) },
-                                    enabled = !elevenLabsConnecting,
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_elevenlabs_connect_button")
-                                ) {
-                                    Text(if (elevenLabsConnecting) "Connecting..." else "Connect & Test")
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        mainViewModel.saveElevenLabsKey(elevenLabsKey)
-                                        statusNotice = "ElevenLabs সেভ ও চালু করা হয়েছে।"
-                                    },
-                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_elevenlabs_save_button")
-                                ) {
-                                    Text("Save Key")
-                                }
-                            }
-                            if (elevenLabsVoices.isNotEmpty()) {
-                                Text("Your ElevenLabs Voices", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(elevenLabsVoices, key = { it.voiceId }) { voiceOpt ->
-                                        FilterChip(
-                                            selected = settings.elevenLabsVoiceId == voiceOpt.voiceId,
-                                            onClick = { mainViewModel.selectElevenLabsVoice(voiceOpt.voiceId, voiceOpt.name) },
-                                            label = { Text(voiceOpt.name) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
 
                     SettingsChoiceRow("Voice Language", listOf("en-US", "bn-BD", "hi-IN"), settings.voiceLanguage) { v -> save { it.copy(voiceLanguage = v) } }
                     Text("Voice Speed: ${"%.2f".format(settings.voiceSpeed)}x", style = MaterialTheme.typography.labelMedium)
@@ -773,38 +486,11 @@ fun CompleteSettingsScreen(
                     if (voiceCloneBusy) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
-                    OutlinedTextField(
-                        value = elevenLabsCloneKey,
-                        onValueChange = { elevenLabsCloneKey = it },
-                        label = { Text("ElevenLabs Clone API Key (ELEVENLABS_CLONE_API_KEY)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                val clip = cm?.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
-                                if (clip.isNotBlank()) {
-                                    elevenLabsCloneKey = clip
-                                }
-                            }) {
-                                Icon(Icons.Default.ContentPaste, contentDescription = "Paste ElevenLabs Clone Key")
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("settings_clone_elevenlabs_input")
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = { mainViewModel.saveElevenLabsCloneKey(elevenLabsCloneKey) },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_clone_save_key_button")
-                        ) {
-                            Text("Save Clone Key")
-                        }
-                        Button(
-                            onClick = { onNavigate("voice_clone") },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_open_voice_clone_studio")
-                        ) {
-                            Text("Voice Studio")
-                        }
+                    Button(
+                        onClick = { onNavigate("voice_clone") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_open_voice_clone_studio")
+                    ) {
+                        Text("Open Voice Studio")
                     }
                     if (clonedVoices.isNotEmpty()) {
                         Text("Saved Cloned Voices", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
@@ -835,21 +521,73 @@ fun CompleteSettingsScreen(
                 }
             }
 
-            // C. VOICE GUARDIAN & SECURITY
+            // C. VOICE GUARDIAN (ADMIN-ONLY VOICE LOCK) & SECURITY
             item {
-                SettingsSectionCard("C", "C. Voice Guardian & Security", "Authorized voice profiles, App Lock, Touch Guard, SOS & PIN", expandedSection == "C", { expandedSection = if (expandedSection == "C") "" else "C" }) {
-                    SettingsToggleRow("Voice Recognition Check", settings.voiceRecognitionEnabled) { c -> save { it.copy(voiceRecognitionEnabled = c) } }
+                val adminProfile = voiceProfiles.firstOrNull { it.role.equals("OWNER", ignoreCase = true) }
+                SettingsSectionCard(
+                    "C",
+                    "C. ভয়েস গার্ডিয়ান (Admin Voice Lock)",
+                    if (settings.voiceRecognitionEnabled) "চালু আছে — শুধু অ্যাডমিনের কণ্ঠে কাজ করবে" else "শুধু অ্যাডমিনের কণ্ঠ চিনে রাখে — অন্য কারো কথা শুনবে না",
+                    expandedSection == "C",
+                    { expandedSection = if (expandedSection == "C") "" else "C" }
+                ) {
+                    val guardTint = when {
+                        settings.voiceRecognitionEnabled && adminProfile != null -> com.example.ui.theme.ArfinEmerald
+                        settings.voiceRecognitionEnabled -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.outline
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = guardTint.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, guardTint.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_voice_guardian_status_card")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = when {
+                                    settings.voiceRecognitionEnabled && adminProfile != null ->
+                                        "✓ ভয়েস গার্ডিয়ান সক্রিয় — শুধু অ্যাডমিন (${adminProfile.name})-এর কথা শুনবে, অন্য কারো কথায় উত্তর দেবে না।"
+                                    settings.voiceRecognitionEnabled ->
+                                        "⚠ অ্যাডমিনের ভয়েস এখনো সেভ করা হয়নি! নিচের বাটনে চাপ দিয়ে অ্যাডমিনের কণ্ঠ রেকর্ড করো।"
+                                    else ->
+                                        "বন্ধ আছে — চালু করলে অ্যাডমিন ছাড়া আর কারো কথা শুনবে না।"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = guardTint
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "ভয়েস গার্ডিয়ান (শুধু অ্যাডমিনের কণ্ঠ)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = settings.voiceRecognitionEnabled,
+                            onCheckedChange = { c ->
+                                save { it.copy(voiceRecognitionEnabled = c, blockUnknownVoiceActions = if (c) true else it.blockUnknownVoiceActions) }
+                                mainViewModel.updateBlockUnknownVoiceActions(if (c) true else settings.blockUnknownVoiceActions)
+                            },
+                            modifier = Modifier.testTag("settings_voice_guardian_toggle")
+                        )
+                    }
                     SettingsToggleRow("Require Confirmation for Sensitive Actions", settings.sensitiveActionConfirmation) { c -> save { it.copy(sensitiveActionConfirmation = c) } }
                     SettingsToggleRow("Touch Guard (Prevent Accidental Taps)", settings.touchGuardEnabled) { c -> save { it.copy(touchGuardEnabled = c) } }
-                    SettingsToggleRow("Block Unknown Voice Actions", settings.blockUnknownVoiceActions) { c -> mainViewModel.updateBlockUnknownVoiceActions(c) }
-                    Text("Note: Real SpeakerModel uses 32-dim on-device acoustic voiceprints (raw audio stays strictly on your phone).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    SettingsToggleRow("অপরিচিত কণ্ঠ সম্পূর্ণ ব্লক রাখো", settings.blockUnknownVoiceActions) { c -> mainViewModel.updateBlockUnknownVoiceActions(c) }
+                    Text("নোট: ৩২-মাত্রার ভয়েসপ্রিন্ট সম্পূর্ণ তোমার ফোনেই অফলাইনে নিরাপদ থাকে।", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     Button(
                         onClick = { onNavigate("speaker_recognition") },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_open_speaker_recognition")
                     ) {
                         Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Open Speaker Recognition Studio (NUSU #3)")
+                        Text(if (adminProfile != null) "অ্যাডমিনের ভয়েস আপডেট / টেস্ট করো" else "অ্যাডমিনের ভয়েস রেকর্ড ও চেনাও")
                     }
                     voiceProfiles.forEach { prof ->
                         val roleLabel = if (prof.role.equals("OWNER", ignoreCase = true)) "Owner" else "Known"

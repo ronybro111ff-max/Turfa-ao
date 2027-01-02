@@ -55,7 +55,7 @@ class PcmVoiceCapture {
         autoStopOnSilence: Boolean,
         maxDurationMs: Long = if (autoStopOnSilence) 18_000L else 35_000L,
         silenceWaitMs: Long = 6_500L,
-        endOfSpeechSilenceMs: Long = 1_250L,
+        endOfSpeechSilenceMs: Long = 950L,
         onRmsNormalized: (Float) -> Unit,
         onSpeechStarted: () -> Unit
     ): PcmCaptureResult = withContext(Dispatchers.IO) {
@@ -271,11 +271,11 @@ internal fun computePcm16Rms(pcmBytes: ByteArray, sampleCount: Int): Float {
 
 internal fun computePcmSpeechStartThreshold(ambientRms: Float): Float {
     val safeAmbient = ambientRms.coerceIn(60f, 900f)
-    return maxOf(340f, safeAmbient * 2.15f)
+    return maxOf(210f, safeAmbient * 1.65f)
 }
 
 internal fun computePcmSpeechContinueThreshold(ambientRms: Float, peakSpeechRms: Float): Float {
     val safeAmbient = ambientRms.coerceIn(60f, 900f)
     val peakRelative = minOf(peakSpeechRms * 0.24f, 650f)
-    return maxOf(220f, safeAmbient * 1.45f, peakRelative)
+    return maxOf(140f, safeAmbient * 1.25f, peakRelative)
 }

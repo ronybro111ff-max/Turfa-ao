@@ -154,7 +154,7 @@ fun evaluateSpeakerGate(
             SpeakerGateDecision(
                 allowed = false,
                 verifiedOwner = false,
-                denialMessageBn = "⚠ অননুমোদিত কণ্ঠ: মালিক নন (${verification.matchedName}, $pct% মিল)। শুধু মালিকের কণ্ঠেই এই সেশনটি লক করা আছে।"
+                denialMessageBn = "🔒 ভয়েস গার্ডিয়ান লক: এটি অ্যাডমিনের কণ্ঠ নয় (${verification.matchedName}, $pct% মিল)।"
             )
         }
         SpeakerVerificationStatus.UNKNOWN_SPEAKER -> {
@@ -162,7 +162,7 @@ fun evaluateSpeakerGate(
             SpeakerGateDecision(
                 allowed = false,
                 verifiedOwner = false,
-                denialMessageBn = "⚠ অপরিচিত কণ্ঠ শনাক্ত হয়েছে ($pct% মিল)। নিরাপত্তার জন্য অনুরোধটি ব্লক করা হলো — মালিকের কণ্ঠ দিয়ে আবার বলো।"
+                denialMessageBn = "🔒 ভয়েস গার্ডিয়ান লক: অপরিচিত কণ্ঠ ($pct% মিল) — শুধু অ্যাডমিনের কথা শোনা হবে।"
             )
         }
         SpeakerVerificationStatus.INSUFFICIENT_AUDIO -> SpeakerGateDecision(
