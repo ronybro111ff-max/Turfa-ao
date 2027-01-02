@@ -392,6 +392,9 @@ class PhoneControlEngine(private val context: Context) {
     }
 
     fun playMusicSearch(query: String) {
+        runCatching {
+            com.example.core.ArfinRuntimeContainer.getInstance(context).setMusicPlaying(true, query.trim())
+        }
         val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
             putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
             putExtra(android.app.SearchManager.QUERY, query)

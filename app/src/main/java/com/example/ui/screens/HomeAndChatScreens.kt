@@ -1058,6 +1058,33 @@ fun ArfinChatScreen(
             }
         }
 
+        // Quick Action Chips (Coding, Teach Rule, Cross-Platform Message)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AssistChip(
+                onClick = { input = "এই কোডটি লিখে দাও: " },
+                label = { Text("কোড") },
+                leadingIcon = { Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("chat_quick_code_chip")
+            )
+            AssistChip(
+                onClick = { input = "মনে রাখো এখন থেকে " },
+                label = { Text("শিখাও") },
+                leadingIcon = { Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("chat_quick_teach_chip")
+            )
+            AssistChip(
+                onClick = { input = "মেসেঞ্জারে " },
+                label = { Text("মেসেজ") },
+                leadingIcon = { Icon(Icons.Default.Message, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("chat_quick_message_chip")
+            )
+        }
+
         // Composer
         Surface(tonalElevation = 6.dp, modifier = Modifier.fillMaxWidth()) {
             Row(

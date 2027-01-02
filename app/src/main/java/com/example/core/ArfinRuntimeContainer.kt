@@ -16,6 +16,7 @@ import com.example.research.WebResearchEngine
 import com.example.voice.ArfinVoiceManager
 import com.example.voice.VoiceCloneEngine
 import android.os.BatteryManager
+import com.google.firebase.FirebaseApp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
@@ -43,17 +45,56 @@ class ArfinRuntimeContainer private constructor(appContext: Context) {
     val botFileManager = BotFileManager(appContext)
     val repository = ArfinRepository(db, settingsStore, credentialStore)
 
-    val aiEngine = ArfinAiEngine(
-        apiRouteResolver = { curSettings ->
-            val activeSlot = apiSlotManager.getSlot(curSettings.activeApiSlotId)?.takeIf { it.isConfigured() }
-            val customKey = credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)
-            customKey to activeSlot
-        }
-    )
     private val _hasCustomGeminiKey = MutableStateFlow(
         credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY).isNotBlank()
     )
     val hasCustomGeminiKey: StateFlow<Boolean> = _hasCustomGeminiKey.asStateFlow()
+
+    val latestSettings: StateFlow<ArfinSettings> = settingsStore.settingsFlow
+        .stateIn(appScope, SharingStarted.Eagerly, ArfinSettings())
+
+    private fun isFirebaseInitialized(): Boolean =
+        runCatching { FirebaseApp.getInstance() }.isSuccess
+
+    fun resolveEffectiveRouting(curSettings: ArfinSettings = latestSettings.value): EffectiveApiRouting {
+        val slots = apiSlotManager.loadAllSlots()
+        val files = botFileManager.savedFiles.value
+        val activeFileId = botFileManager.activeKnowledgeFileId.value
+        val activeFile = files.firstOrNull { it.id == activeFileId }
+        val customKey = credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)
+        return evaluateApiRouting(
+            activeSlotId = curSettings.activeApiSlotId,
+            configuredSlots = slots,
+            activeBotFile = activeFile,
+            customGeminiKey = customKey,
+            firebaseReady = isFirebaseInitialized(),
+            savedFileIds = files.map { it.id }.toSet()
+        )
+    }
+
+    val effectiveApiRouting: StateFlow<EffectiveApiRouting> = combine(
+        latestSettings,
+        apiSlotManager.slots,
+        botFileManager.savedFiles,
+        botFileManager.activeKnowledgeFileId,
+        _hasCustomGeminiKey
+    ) { curSettings, slots, files, activeFileId, _ ->
+        val activeFile = files.firstOrNull { it.id == activeFileId }
+        val customKey = credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)
+        evaluateApiRouting(
+            activeSlotId = curSettings.activeApiSlotId,
+            configuredSlots = slots,
+            activeBotFile = activeFile,
+            customGeminiKey = customKey,
+            firebaseReady = isFirebaseInitialized(),
+            savedFileIds = files.map { it.id }.toSet()
+        )
+    }.stateIn(appScope, SharingStarted.Eagerly, EffectiveApiRouting())
+
+    val aiEngine = ArfinAiEngine(
+        routingResolver = { curSettings -> resolveEffectiveRouting(curSettings) },
+        latestSettingsProvider = { latestSettings.value }
+    )
 
     fun notifyCustomGeminiKeyChanged(key: String) {
         _hasCustomGeminiKey.value = key.trim().isNotBlank()
@@ -65,9 +106,6 @@ class ArfinRuntimeContainer private constructor(appContext: Context) {
     val documentEngine = DocumentManagerEngine(appContext)
     val phoneControl = PhoneControlEngine(appContext)
     val screenActionEngine = ArfinScreenActionEngine(phoneControl, aiEngine)
-
-    val latestSettings: StateFlow<ArfinSettings> = settingsStore.settingsFlow
-        .stateIn(appScope, SharingStarted.Eagerly, ArfinSettings())
 
     val activeClonedVoice: StateFlow<ClonedVoiceEntity?> = repository.clonedVoices
         .map { list -> list.firstOrNull { it.isActive } }
@@ -84,6 +122,18 @@ class ArfinRuntimeContainer private constructor(appContext: Context) {
     private val _autoFeelingActive = MutableStateFlow(false)
     val autoFeelingActive: StateFlow<Boolean> = _autoFeelingActive.asStateFlow()
 
+    private val _isMusicPlaying = MutableStateFlow(false)
+    val isMusicPlaying: StateFlow<Boolean> = _isMusicPlaying.asStateFlow()
+
+    private val _activeMusicTitle = MutableStateFlow("")
+    val activeMusicTitle: StateFlow<String> = _activeMusicTitle.asStateFlow()
+
+    private val _happyPulseTick = MutableStateFlow(0)
+    val happyPulseTick: StateFlow<Int> = _happyPulseTick.asStateFlow()
+
+    private val _lastCompletedTaskLabel = MutableStateFlow("")
+    val lastCompletedTaskLabel: StateFlow<String> = _lastCompletedTaskLabel.asStateFlow()
+
     private val _overlayReplyText = MutableStateFlow("বলো বন্ধু, আমি শুনছি ও তোমার স্ক্রিনের সব কাজ করতে প্রস্তুত!")
     val overlayReplyText: StateFlow<String> = _overlayReplyText.asStateFlow()
 
@@ -92,6 +142,37 @@ class ArfinRuntimeContainer private constructor(appContext: Context) {
 
     init {
         startAutoFeelingLoop()
+        observeDeletedZipApiFiles()
+    }
+
+    private fun observeDeletedZipApiFiles() {
+        appScope.launch {
+            botFileManager.savedFiles.collect { files ->
+                val fileIds = files.map { it.id }.toSet()
+                val slots = apiSlotManager.loadAllSlots()
+                val orphanedSlotIds = slots
+                    .filter { it.sourceBotFileId.isNotBlank() && it.sourceBotFileId !in fileIds }
+                    .map { it.id }
+                if (orphanedSlotIds.isNotEmpty()) {
+                    orphanedSlotIds.forEach { apiSlotManager.clearSlot(it) }
+                    if (latestSettings.value.activeApiSlotId in orphanedSlotIds) {
+                        settingsStore.updateSettings {
+                            it.copy(activeApiSlotId = ApiSlotManager.DEFAULT_CLOUD_ID)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun setMusicPlaying(playing: Boolean, title: String = "") {
+        _isMusicPlaying.value = playing
+        _activeMusicTitle.value = if (playing) title else ""
+    }
+
+    fun triggerHappyJump(taskLabel: String = "") {
+        _lastCompletedTaskLabel.value = taskLabel
+        _happyPulseTick.value = _happyPulseTick.value + 1
     }
 
     fun markUserInteraction() {
@@ -220,9 +301,12 @@ class ArfinRuntimeContainer private constructor(appContext: Context) {
                 responseLength = "Short"
             )
             val memories = if (curSettings.longTermMemoryEnabled) repository.getTopMemories(8) else emptyList()
-            val customKey = credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)
-            val activeSlot = apiSlotManager.getSlot(curSettings.activeApiSlotId)?.takeIf { it.isConfigured() }
-            val botFileCtx = botFileManager.getActiveKnowledgeContext()
+            val routing = resolveEffectiveRouting(emotionalSettings)
+            val botFileCtx = if (routing.isGeminiPaused && botFileManager.getActiveFile()?.isExternalApiConfig() == true) {
+                ""
+            } else {
+                botFileManager.getActiveKnowledgeContext()
+            }
             val sb = StringBuilder()
             aiEngine.streamChat(
                 userMessage = cleanedPrompt,
@@ -231,8 +315,9 @@ class ArfinRuntimeContainer private constructor(appContext: Context) {
                 memories = memories,
                 extraContext = listOf("Overlay brief mode: keep reply concise (1-3 natural sentences).", botFileCtx)
                     .filter { it.isNotBlank() }.joinToString("\n\n"),
-                customApiKey = customKey,
-                activeApiSlot = activeSlot
+                customApiKey = routing.customGeminiKey,
+                activeApiSlot = routing.externalOverrideSlot ?: routing.customGeminiSlot,
+                introDelivered = true
             ).collect { acc ->
                 sb.clear()
                 sb.append(acc)
@@ -240,6 +325,7 @@ class ArfinRuntimeContainer private constructor(appContext: Context) {
             }
             val reply = sb.toString().ifBlank { "বুঝেছি, বলো আর কীভাবে সাহায্য করতে পারি?" }
             _overlayReplyText.value = reply
+            triggerHappyJump("Overlay Reply")
             if (speakReply) {
                 speakFromRuntime(reply, onDoneSpeaking)
             } else {

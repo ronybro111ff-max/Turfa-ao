@@ -693,7 +693,7 @@ class VoiceCloneEngine(private val context: Context) {
 
     companion object {
         const val DEFAULT_ELEVENLABS_VOICE_ID = "21m00Tcm4TlvDq8ikWAM" // Rachel (Female)
-        const val DEFAULT_CARTESIA_VOICE_ID = "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc" // Jacqueline (Female, Sonic-3)
+        const val DEFAULT_CARTESIA_VOICE_ID = "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc" // Katie (Female, Sonic-3)
         const val CARTESIA_API_VERSION = "2025-04-16"
     }
 }

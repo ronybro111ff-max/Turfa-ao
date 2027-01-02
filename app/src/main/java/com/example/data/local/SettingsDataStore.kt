@@ -112,6 +112,10 @@ data class ArfinSettings(
     val conversationMemoryEnabled: Boolean = true,
     val autoExtractFacts: Boolean = true,
 
+    // H2. Cross-Platform Auto-Reply Settings
+    val autoReplyEnabled: Boolean = false,
+    val autoReplyCustomInstruction: String = "ভদ্রভাবে সংক্ষেপে বাংলায় রিপ্লাই দাও।",
+
     // L. Appearance Settings
     val accentTheme: String = "Cyan", // Cyan, Indigo, Emerald, Amber
     val chatBubbleStyle: String = "Glassmorphic", // Glassmorphic, Compact, Editorial
@@ -153,11 +157,13 @@ class SettingsDataStore(private val context: Context) {
                 adsEnabled = prefs[KEY_ADS_ENABLED] ?: false,
                 voiceEngine = normalizeVoiceEngine(prefs[KEY_VOICE_ENGINE] ?: "Gemini Natural"),
                 selectedVoiceName = (prefs[KEY_VOICE_NAME] ?: "TURFA Core (Balanced)").replace("ARFIN", "TURFA"),
-                geminiVoiceName = prefs[KEY_GEMINI_VOICE_NAME] ?: "Kore",
+                geminiVoiceName = enforceFemaleGeminiVoice(prefs[KEY_GEMINI_VOICE_NAME] ?: "Kore"),
                 cartesiaVoiceId = (prefs[KEY_CARTESIA_VOICE_ID] ?: "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc").let {
                     if (it == "a0e99841-438c-4a64-b679-ae501e7d6091" || it.isBlank()) "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc" else it
                 },
-                elevenLabsVoiceId = prefs[KEY_ELEVENLABS_VOICE_ID] ?: "21m00Tcm4TlvDq8ikWAM",
+                elevenLabsVoiceId = (prefs[KEY_ELEVENLABS_VOICE_ID] ?: "21m00Tcm4TlvDq8ikWAM").let {
+                    if (it == "ErXwobaYiN019PkySvjV" || it.isBlank()) "21m00Tcm4TlvDq8ikWAM" else it
+                },
                 clonedVoiceEnabled = prefs[KEY_CLONED_VOICE_ENABLED] ?: false,
                 activeClonedVoiceId = prefs[KEY_ACTIVE_CLONED_VOICE_ID] ?: 0L,
                 voiceSpeed = prefs[KEY_VOICE_SPEED] ?: 1.0f,
@@ -210,6 +216,8 @@ class SettingsDataStore(private val context: Context) {
                 longTermMemoryEnabled = prefs[KEY_LTM] ?: true,
                 conversationMemoryEnabled = prefs[KEY_CONV_MEM] ?: true,
                 autoExtractFacts = prefs[KEY_AUTO_FACTS] ?: true,
+                autoReplyEnabled = prefs[KEY_AUTO_REPLY_ENABLED] ?: false,
+                autoReplyCustomInstruction = prefs[KEY_AUTO_REPLY_INSTRUCTION] ?: "ভদ্রভাবে সংক্ষেপে বাংলায় রিপ্লাই দাও।",
                 accentTheme = prefs[KEY_ACCENT] ?: "Cyan",
                 chatBubbleStyle = prefs[KEY_BUBBLE_STYLE] ?: "Glassmorphic",
                 orbAnimationsEnabled = prefs[KEY_ORB_ANIM] ?: true,
@@ -248,11 +256,13 @@ class SettingsDataStore(private val context: Context) {
                     adsEnabled = prefs[KEY_ADS_ENABLED] ?: false,
                     voiceEngine = normalizeVoiceEngine(prefs[KEY_VOICE_ENGINE] ?: "Gemini Natural"),
                     selectedVoiceName = (prefs[KEY_VOICE_NAME] ?: "TURFA Core (Balanced)").replace("ARFIN", "TURFA"),
-                    geminiVoiceName = prefs[KEY_GEMINI_VOICE_NAME] ?: "Kore",
+                    geminiVoiceName = enforceFemaleGeminiVoice(prefs[KEY_GEMINI_VOICE_NAME] ?: "Kore"),
                     cartesiaVoiceId = (prefs[KEY_CARTESIA_VOICE_ID] ?: "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc").let {
                         if (it == "a0e99841-438c-4a64-b679-ae501e7d6091" || it.isBlank()) "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc" else it
                     },
-                    elevenLabsVoiceId = prefs[KEY_ELEVENLABS_VOICE_ID] ?: "21m00Tcm4TlvDq8ikWAM",
+                    elevenLabsVoiceId = (prefs[KEY_ELEVENLABS_VOICE_ID] ?: "21m00Tcm4TlvDq8ikWAM").let {
+                        if (it == "ErXwobaYiN019PkySvjV" || it.isBlank()) "21m00Tcm4TlvDq8ikWAM" else it
+                    },
                     clonedVoiceEnabled = prefs[KEY_CLONED_VOICE_ENABLED] ?: false,
                     activeClonedVoiceId = prefs[KEY_ACTIVE_CLONED_VOICE_ID] ?: 0L,
                     voiceSpeed = prefs[KEY_VOICE_SPEED] ?: 1.0f,
@@ -305,6 +315,8 @@ class SettingsDataStore(private val context: Context) {
                     longTermMemoryEnabled = prefs[KEY_LTM] ?: true,
                     conversationMemoryEnabled = prefs[KEY_CONV_MEM] ?: true,
                     autoExtractFacts = prefs[KEY_AUTO_FACTS] ?: true,
+                    autoReplyEnabled = prefs[KEY_AUTO_REPLY_ENABLED] ?: false,
+                    autoReplyCustomInstruction = prefs[KEY_AUTO_REPLY_INSTRUCTION] ?: "ভদ্রভাবে সংক্ষেপে বাংলায় রিপ্লাই দাও।",
                     accentTheme = prefs[KEY_ACCENT] ?: "Cyan",
                     chatBubbleStyle = prefs[KEY_BUBBLE_STYLE] ?: "Glassmorphic",
                     orbAnimationsEnabled = prefs[KEY_ORB_ANIM] ?: true,
@@ -381,6 +393,8 @@ class SettingsDataStore(private val context: Context) {
                 prefs[KEY_LTM] = updated.longTermMemoryEnabled
                 prefs[KEY_CONV_MEM] = updated.conversationMemoryEnabled
                 prefs[KEY_AUTO_FACTS] = updated.autoExtractFacts
+                prefs[KEY_AUTO_REPLY_ENABLED] = updated.autoReplyEnabled
+                prefs[KEY_AUTO_REPLY_INSTRUCTION] = updated.autoReplyCustomInstruction
                 prefs[KEY_ACCENT] = updated.accentTheme
                 prefs[KEY_BUBBLE_STYLE] = updated.chatBubbleStyle
                 prefs[KEY_ORB_ANIM] = updated.orbAnimationsEnabled
@@ -480,6 +494,8 @@ class SettingsDataStore(private val context: Context) {
         private val KEY_LTM = booleanPreferencesKey("ltm_enabled")
         private val KEY_CONV_MEM = booleanPreferencesKey("conv_mem_enabled")
         private val KEY_AUTO_FACTS = booleanPreferencesKey("auto_facts")
+        private val KEY_AUTO_REPLY_ENABLED = booleanPreferencesKey("auto_reply_enabled")
+        private val KEY_AUTO_REPLY_INSTRUCTION = stringPreferencesKey("auto_reply_custom_instruction")
         private val KEY_ACCENT = stringPreferencesKey("accent_theme")
         private val KEY_BUBBLE_STYLE = stringPreferencesKey("bubble_style")
         private val KEY_ORB_ANIM = booleanPreferencesKey("orb_anim")
@@ -540,4 +556,12 @@ fun normalizeAiProvider(raw: String): String =
     } else {
         raw
     }
+
+val FEMALE_GEMINI_VOICE_IDS: Set<String> = setOf("Kore", "Aoede", "Leda", "Zephyr")
+
+fun enforceFemaleGeminiVoice(voiceId: String?): String {
+    val clean = voiceId?.trim().orEmpty()
+    return FEMALE_GEMINI_VOICE_IDS.firstOrNull { it.equals(clean, ignoreCase = true) } ?: "Kore"
+}
+
 

@@ -95,6 +95,86 @@ data class SpeakerVerificationResult(
     }
 }
 
+data class SpeakerGateDecision(
+    val allowed: Boolean,
+    val verifiedOwner: Boolean = false,
+    val denialMessageBn: String = "",
+    val contextNote: String = ""
+)
+
+/**
+ * Enforces Rule 2 (Owner Voice Lock & Recognition):
+ * - Prioritizes and stays locked onto the verified owner's voice across the session.
+ * - Blocks/refuses unrecognized or non-owner voices whenever speaker verification is active
+ *   or an owner profile is enrolled and the voice does not match the owner.
+ * - In text-only mode (`voiceRmsDb == null`), preserves strict owner-context continuity.
+ */
+fun evaluateSpeakerGate(
+    voiceRmsDb: Float?,
+    verification: SpeakerVerificationResult?,
+    voiceRecognitionEnabled: Boolean,
+    hasEnrolledOwnerProfile: Boolean,
+    blockUnknownVoiceActions: Boolean,
+    isDeviceCommand: Boolean,
+    sessionOwnerLocked: Boolean
+): SpeakerGateDecision {
+    // Text-only turn: preserve strict owner continuity without blocking typed owner requests
+    if (voiceRmsDb == null) {
+        val note = if (sessionOwnerLocked) {
+            "Session owner lock active (text mode): maintain strict verified-owner continuity and rules."
+        } else {
+            "Text mode: maintain strict owner-context continuity and respect owner-only rules."
+        }
+        return SpeakerGateDecision(
+            allowed = true,
+            verifiedOwner = sessionOwnerLocked,
+            contextNote = note
+        )
+    }
+
+    if (!voiceRecognitionEnabled && !hasEnrolledOwnerProfile) {
+        return SpeakerGateDecision(allowed = true)
+    }
+
+    if (!hasEnrolledOwnerProfile) {
+        return SpeakerGateDecision(
+            allowed = true,
+            contextNote = verification?.toAiContextNote().orEmpty()
+        )
+    }
+
+    return when (verification?.status) {
+        SpeakerVerificationStatus.OWNER_VERIFIED -> SpeakerGateDecision(
+            allowed = true,
+            verifiedOwner = true,
+            contextNote = verification.toAiContextNote()
+        )
+        SpeakerVerificationStatus.KNOWN_SPEAKER -> {
+            val pct = verification.confidencePercent
+            SpeakerGateDecision(
+                allowed = false,
+                verifiedOwner = false,
+                denialMessageBn = "⚠ অননুমোদিত কণ্ঠ: মালিক নন (${verification.matchedName}, $pct% মিল)। শুধু মালিকের কণ্ঠেই এই সেশনটি লক করা আছে।"
+            )
+        }
+        SpeakerVerificationStatus.UNKNOWN_SPEAKER -> {
+            val pct = verification.confidencePercent
+            SpeakerGateDecision(
+                allowed = false,
+                verifiedOwner = false,
+                denialMessageBn = "⚠ অপরিচিত কণ্ঠ শনাক্ত হয়েছে ($pct% মিল)। নিরাপত্তার জন্য অনুরোধটি ব্লক করা হলো — মালিকের কণ্ঠ দিয়ে আবার বলো।"
+            )
+        }
+        SpeakerVerificationStatus.INSUFFICIENT_AUDIO -> SpeakerGateDecision(
+            allowed = true,
+            verifiedOwner = false,
+            contextNote = verification.toAiContextNote()
+        )
+        SpeakerVerificationStatus.NO_PROFILE_ENROLLED -> SpeakerGateDecision(allowed = true)
+        null -> SpeakerGateDecision(allowed = true)
+    }
+}
+
 /**
  * Pure-Kotlin on-device acoustic SpeakerModel for TURFA AI.
  * Extracts a 32-dimensional L2-normalized speaker voiceprint from 16kHz PCM16 audio:

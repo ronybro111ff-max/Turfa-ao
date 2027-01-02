@@ -949,13 +949,13 @@ private fun ArfinPermissionsAutoCheckContent(
         ),
         SmartPermissionItem(
             id = "overlay",
-            title = "10a. Special Access: Display Overlay",
-            reason = "অন্য অ্যাপের উপর ভাসমান TURFA অর্ব ব্যবহারের জন্য (ঐচ্ছিক)।",
+            title = "10a. Special Access: Display Overlay (Auto Background)",
+            reason = "তুরফা থেকে ব্যাক করলে বা বের হলে অন্য অ্যাপের উপর অটোমেটিক ভাসমান ওভারলে চালু হওয়ার জন্য।",
             instructions = "সিস্টেম সেটিংসে গিয়ে TURFA AI সিলেক্ট করে 'Allow display over other apps' অন করুন।",
             icon = Icons.Default.Layers,
             status = if (overlayGranted) SmartPermStatus.ALLOWED else SmartPermStatus.SPECIAL_ACCESS,
             onAllowOrRetry = { mainViewModel.phoneControl.openOverlayPermissionSettings() },
-            actionLabel = "Open Setting"
+            actionLabel = "Enable Auto Overlay"
         ),
         SmartPermissionItem(
             id = "accessibility",
@@ -1137,6 +1137,8 @@ private fun ArfinPermissionsAutoCheckContent(
                         missing.forEach { markRequested(it) }
                         if (missing.isNotEmpty()) {
                             multiPermLauncher.launch(missing.toTypedArray())
+                        } else if (!overlayGranted) {
+                            mainViewModel.phoneControl.openOverlayPermissionSettings()
                         }
                     },
                     shape = RoundedCornerShape(14.dp),

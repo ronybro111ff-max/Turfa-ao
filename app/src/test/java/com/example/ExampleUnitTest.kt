@@ -788,16 +788,16 @@ class ExampleUnitTest {
 
     @Test
     fun `gemini reply helpers prioritize working model filter thoughts and extract clean errors`() {
-        assertEquals("gemini-4-hydrogen", com.example.ai.resolveFallbackChatModel("gemini-3.5-flash-lite"))
+        assertEquals("gemini-3.8-flash", com.example.ai.resolveFallbackChatModel("gemini-3.5-flash-lite"))
         assertEquals("gemini-3.5-flash-lite", com.example.ai.resolveFallbackChatModel("gemini-4-hydrogen"))
         assertEquals("gemini-3.5-flash-lite", com.example.ai.resolveFallbackChatModel("gemini-3.8-flash"))
 
         assertEquals(
-            listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"),
+            listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"),
             com.example.ai.buildCustomGeminiModelCandidates(preferred = "gemini-3.8-flash", cachedWorking = null)
         )
         assertEquals(
-            listOf("gemini-3.5-flash-lite", "gemini-4-hydrogen", "gemini-3.8-flash"),
+            listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"),
             com.example.ai.buildCustomGeminiModelCandidates(preferred = "gemini-4-hydrogen", cachedWorking = "gemini-3.5-flash-lite")
         )
 
@@ -854,4 +854,180 @@ class ExampleUnitTest {
         assertFalse(onlyGeminiIgnored.hasAnyVoiceoverConfigured)
         assertEquals(0, onlyGeminiIgnored.totalProvided)
     }
+
+    @Test
+    fun `zip api override pauses gemini and auto-resumes gemini when file removed`() {
+        val extBotFile = com.example.core.SavedBotFile(
+            id = "zip_api_1",
+            fileName = "custom_openai.json",
+            kind = "API Config",
+            sizeBytes = 512L,
+            extractedUrl = "https://api.openai.com/v1",
+            extractedKey = "sk-proj-custom-external-999",
+            extractedType = com.example.core.ApiSlotType.OPENAI_COMPAT,
+            hasExecutableCode = false
+        )
+        val extSlot = extBotFile.toActiveExternalSlotDraft()!!.copy(id = "slot_1")
+
+        // Active custom external file pauses Gemini immediately
+        val pausedFromFile = com.example.core.evaluateApiRouting(
+            activeSlotId = com.example.core.ApiSlotManager.DEFAULT_CLOUD_ID,
+            configuredSlots = emptyList(),
+            activeBotFile = extBotFile,
+            customGeminiKey = "AIzaSyValidGeminiKey12345",
+            firebaseReady = true,
+            savedFileIds = setOf("zip_api_1")
+        )
+        assertTrue(pausedFromFile.isGeminiPaused)
+        assertNotNull(pausedFromFile.externalOverrideSlot)
+
+        // Active external slot backed by ZIP file also pauses Gemini
+        val pausedFromSlot = com.example.core.evaluateApiRouting(
+            activeSlotId = "slot_1",
+            configuredSlots = listOf(extSlot),
+            activeBotFile = null,
+            customGeminiKey = "AIzaSyValidGeminiKey12345",
+            firebaseReady = true,
+            savedFileIds = setOf("zip_api_1")
+        )
+        assertTrue(pausedFromSlot.isGeminiPaused)
+
+        // When ZIP/external file is deleted, Gemini automatically resumes if valid Gemini exists
+        val resumedAfterDelete = com.example.core.evaluateApiRouting(
+            activeSlotId = "slot_1",
+            configuredSlots = listOf(extSlot),
+            activeBotFile = null,
+            customGeminiKey = "AIzaSyValidGeminiKey12345",
+            firebaseReady = true,
+            savedFileIds = emptySet()
+        )
+        assertFalse(resumedAfterDelete.isGeminiPaused)
+        assertTrue(resumedAfterDelete.hasValidGeminiConfig)
+        assertNull(resumedAfterDelete.externalOverrideSlot)
+    }
+
+    @Test
+    fun `flash model female voice intro rule and owner speaker gate enforce strict rules`() {
+        // Rule 1: Flash model & Female voice enforcement
+        assertEquals("gemini-3.8-flash", com.example.ai.enforceGeminiFlashModel("gemini-4-hydrogen"))
+        assertEquals("gemini-3.5-flash-lite", com.example.ai.enforceGeminiFlashModel("gemini-3.5-flash-lite"))
+        assertEquals("Kore", com.example.data.local.enforceFemaleGeminiVoice("Charon"))
+        assertEquals("Aoede", com.example.data.local.enforceFemaleGeminiVoice("Aoede"))
+        assertEquals("Kore", ArfinSettings().geminiVoiceName)
+        assertEquals(180_000L, com.example.voice.ArfinVoiceManager.AUTO_SLEEP_INACTIVITY_MS)
+        assertEquals(
+            "হ্যালো বন্ধু!",
+            com.example.voice.sanitizeSpokenTranscript("Synthesize natural, human-sounding speech ### Director's Notes #### TRANSCRIPT হ্যালো বন্ধু!")
+        )
+        assertEquals(
+            "আমি প্রস্তুত",
+            com.example.voice.sanitizeSpokenTranscript("হিউম্যান টেক্সট আমি প্রস্তুত")
+        )
+
+        // Rule 4: Intro only once per session
+        val firstTurn = com.example.ai.buildIntroRulePrompt("TURFA", introDelivered = false)
+        assertTrue(firstTurn.contains("intro_delivered == false"))
+        val secondTurn = com.example.ai.buildIntroRulePrompt("TURFA", introDelivered = true)
+        assertTrue(secondTurn.contains("intro_delivered == true"))
+        assertTrue(secondTurn.contains("NEVER repeat"))
+
+        // Rule 2: Owner Voice Lock gate
+        val ownerOk = com.example.voice.evaluateSpeakerGate(
+            voiceRmsDb = -18f,
+            verification = com.example.voice.SpeakerVerificationResult(
+                status = com.example.voice.SpeakerVerificationStatus.OWNER_VERIFIED,
+                matchedName = "Roni",
+                similarity = 0.92f
+            ),
+            voiceRecognitionEnabled = true,
+            hasEnrolledOwnerProfile = true,
+            blockUnknownVoiceActions = true,
+            isDeviceCommand = true,
+            sessionOwnerLocked = false
+        )
+        assertTrue(ownerOk.allowed)
+        assertTrue(ownerOk.verifiedOwner)
+
+        val unknownBlocked = com.example.voice.evaluateSpeakerGate(
+            voiceRmsDb = -18f,
+            verification = com.example.voice.SpeakerVerificationResult(
+                status = com.example.voice.SpeakerVerificationStatus.UNKNOWN_SPEAKER,
+                similarity = 0.42f
+            ),
+            voiceRecognitionEnabled = true,
+            hasEnrolledOwnerProfile = true,
+            blockUnknownVoiceActions = true,
+            isDeviceCommand = false,
+            sessionOwnerLocked = true
+        )
+        assertFalse(unknownBlocked.allowed)
+
+        val knownNonOwnerBlocked = com.example.voice.evaluateSpeakerGate(
+            voiceRmsDb = -18f,
+            verification = com.example.voice.SpeakerVerificationResult(
+                status = com.example.voice.SpeakerVerificationStatus.KNOWN_SPEAKER,
+                matchedName = "Friend",
+                similarity = 0.84f
+            ),
+            voiceRecognitionEnabled = true,
+            hasEnrolledOwnerProfile = true,
+            blockUnknownVoiceActions = true,
+            isDeviceCommand = false,
+            sessionOwnerLocked = true
+        )
+        assertFalse(knownNonOwnerBlocked.allowed)
+
+        // Text-only continuity
+        val textMode = com.example.voice.evaluateSpeakerGate(
+            voiceRmsDb = null,
+            verification = null,
+            voiceRecognitionEnabled = true,
+            hasEnrolledOwnerProfile = true,
+            blockUnknownVoiceActions = true,
+            isDeviceCommand = false,
+            sessionOwnerLocked = true
+        )
+        assertTrue(textMode.allowed)
+        assertTrue(textMode.contextNote.contains("owner", ignoreCase = true))
+
+        // Insufficient audio must NOT block normal listening
+        val insufficientAllowed = com.example.voice.evaluateSpeakerGate(
+            voiceRmsDb = -20f,
+            verification = com.example.voice.SpeakerVerificationResult(
+                status = com.example.voice.SpeakerVerificationStatus.INSUFFICIENT_AUDIO,
+                similarity = 0f
+            ),
+            voiceRecognitionEnabled = true,
+            hasEnrolledOwnerProfile = true,
+            blockUnknownVoiceActions = true,
+            isDeviceCommand = false,
+            sessionOwnerLocked = false
+        )
+        assertTrue(insufficientAllowed.allowed)
+    }
+
+    @Test
+    fun `teach rule extraction and cross platform auto reply package matching work accurately`() {
+        val bnRule = com.example.ai.detectAndExtractTeachRule("মনে রাখো আমি সবসময় ভদ্রভাবে উত্তর চাই")
+        assertNotNull(bnRule)
+        assertEquals("আমি সবসময় ভদ্রভাবে উত্তর চাই", bnRule?.second)
+
+        val enRule = com.example.ai.detectAndExtractTeachRule("Remember that I prefer Kotlin code")
+        assertNotNull(enRule)
+        assertEquals("I prefer Kotlin code", enRule?.second)
+
+        val fromNowOn = com.example.ai.detectAndExtractTeachRule("এখন থেকে কেউ সালাম দিলে ওয়ালাইকুম আসসালাম বলবে")
+        assertNotNull(fromNowOn)
+
+        assertNull(com.example.ai.detectAndExtractTeachRule("আজকে আবহাওয়া কেমন?"))
+
+        assertTrue(com.example.service.isAutoReplySupportedPackage("com.whatsapp"))
+        assertTrue(com.example.service.isAutoReplySupportedPackage("com.facebook.orca"))
+        assertTrue(com.example.service.isAutoReplySupportedPackage("com.instagram.android"))
+        assertTrue(com.example.service.isAutoReplySupportedPackage("org.telegram.messenger"))
+        assertTrue(com.example.service.isAutoReplySupportedPackage("com.google.android.apps.messaging"))
+        assertFalse(com.example.service.isAutoReplySupportedPackage("com.android.calculator2"))
+        assertFalse(ArfinSettings().autoReplyEnabled)
+    }
 }
+

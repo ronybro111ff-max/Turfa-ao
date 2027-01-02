@@ -86,26 +86,26 @@ fun ApiManagerSettingsContent(
 ) {
     val savedSlots by mainViewModel.apiSlotManager.slots.collectAsStateWithLifecycle()
     val hasCustomGeminiKey by mainViewModel.hasCustomGeminiKey.collectAsStateWithLifecycle()
+    val effectiveRouting by mainViewModel.effectiveApiRouting.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     val isCustomKeyActive = activeApiSlotId == ApiSlotManager.DEFAULT_CLOUD_ID && hasCustomGeminiKey
-    val activeLabel = remember(activeApiSlotId, savedSlots, hasCustomGeminiKey) {
-        if (activeApiSlotId == ApiSlotManager.DEFAULT_CLOUD_ID) {
-            if (hasCustomGeminiKey) "Custom Gemini API Key (পুরোনো Cloud বন্ধ)"
-            else "Default TURFA Cloud"
-        } else {
-            savedSlots.firstOrNull { it.id == activeApiSlotId }?.let {
-                if (it.isConfigured()) "${it.effectiveLabel()} (পুরোনো API বন্ধ)" else "${it.effectiveLabel()} (Not configured)"
-            } ?: "Default TURFA Cloud"
-        }
-    }
+    val activeLabel = effectiveRouting.statusLabel
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Active API Switcher Banner
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+            color = if (effectiveRouting.isGeminiPaused) {
+                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+            },
+            border = BorderStroke(
+                1.dp,
+                if (effectiveRouting.isGeminiPaused) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+                else MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+            ),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -116,7 +116,11 @@ fun ApiManagerSettingsContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Api, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Icon(
+                        if (effectiveRouting.isGeminiPaused) Icons.Default.PauseCircle else Icons.Default.Api,
+                        contentDescription = null,
+                        tint = if (effectiveRouting.isGeminiPaused) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "এখন চালু আছে: $activeLabel",
@@ -124,7 +128,11 @@ fun ApiManagerSettingsContent(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "যেকোনো API সেভ করলে তা এখানে সবসময় সেভ থাকবে। যেটা সিলেক্ট করবে, সেটি দিয়েই TURFA চলবে।",
+                            text = if (effectiveRouting.isGeminiPaused) {
+                                "কাস্টম/এক্সটার্নাল API চালু থাকায় Gemini API এখন সম্পূর্ণ বন্ধ (Standby)। ফাইল বা স্লট মুছে ফেললেই Gemini Flash আবার অটো-চালু হবে।"
+                            } else {
+                                "Gemini Flash সক্রিয় আছে। যেকোনো ZIP/আনজিপ বা External API সেট করলে Gemini বন্ধ হয়ে সেটি চলবে।"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -665,6 +665,7 @@ fun MayaAnimatedStartupScreen(
     onApiSetupCompleted: () -> Unit = {},
     apiSetupContent: (@Composable (onDone: () -> Unit) -> Unit)? = null,
     onSpeakLine: (String) -> Unit = {},
+    onSpeakLineAndWait: (suspend (String) -> Unit)? = null,
     onPlayWelcomeVoice: () -> Unit = {},
     onStartupComplete: () -> Unit
 ) {
@@ -732,9 +733,17 @@ fun MayaAnimatedStartupScreen(
         if (assistantName.equals("TURFA", ignoreCase = true)) "তুরফা" else assistantName
     }
     LaunchedEffect(stage) {
+        suspend fun speakAndWaitSafe(line: String, fallbackDelayMs: Long) {
+            if (onSpeakLineAndWait != null) {
+                onSpeakLineAndWait(line)
+            } else {
+                onSpeakLine(line)
+                delay(fallbackDelayMs)
+            }
+        }
         when (stage) {
             0 -> {
-                delay(3800L)
+                delay(2400L)
                 if (apiSetupContent != null && shouldShowApiSetup()) {
                     waitingForApiSetup = true
                 } else {
@@ -742,35 +751,42 @@ fun MayaAnimatedStartupScreen(
                 }
             }
             1 -> {
-                onSpeakLine("আমি আপনার পার্সোনাল অ্যাসিস্ট্যান্ট, $spokenAssistantName।")
-                delay(4500L)
+                speakAndWaitSafe(
+                    "আমি আপনার পার্সোনাল অ্যাসিস্ট্যান্ট, $spokenAssistantName।",
+                    4200L
+                )
+                delay(350L)
                 stage = 2
             }
             2 -> {
-                onSpeakLine("আমি আপনার যেকোনো কাজ করতে পারি, যেমন:")
-                delay(4200L)
+                speakAndWaitSafe(
+                    "আমি আপনার যেকোনো কাজ করতে পারি, যেমন:",
+                    3600L
+                )
                 visibleFeatureCount = 0
+                delay(250L)
                 stage = 3
             }
             3 -> {
+                val capabilitySummary = "ফোন কল, মেসেজ, হোয়াটসঅ্যাপ, ইউটিউব, অ্যালার্ম, রিমাইন্ডার এবং ফোনের সব কাজ আমি করে দিতে পারি।"
                 for (i in orbitFeatures.indices) {
                     visibleFeatureCount = i + 1
                     activeFeatureLine = orbitVoiceLines[i]
-                    if (i == 0) {
-                        onSpeakLine("যেমন— অ্যালার্ম সেট করা, কল ও মেসেজ পাঠানো, ইউটিউব, গান চালানো, রিমাইন্ডার এবং ফোনের সব কাজ করতে পারি।")
-                    }
-                    delay(900L)
+                    delay(480L)
                 }
-                delay(2400L)
+                speakAndWaitSafe(capabilitySummary, 5500L)
+                delay(500L)
                 stage = 4
             }
             4 -> {
                 if (isOnboardingPending) {
-                    onSpeakLine("এবার সব প্রশ্নের উত্তর পেতে পরের ধাপে জেমিনি এপিআই কী সেট করুন।")
-                    delay(5000L)
+                    speakAndWaitSafe(
+                        "এবার পরের ধাপে জেমিনি এপিআই কী সেট করুন।",
+                        4200L
+                    )
                 } else {
                     onPlayWelcomeVoice()
-                    delay(4600L)
+                    delay(3800L)
                 }
                 introFinished = true
             }

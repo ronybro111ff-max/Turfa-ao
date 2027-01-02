@@ -233,6 +233,18 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
     private val _activeTaskLabel = MutableStateFlow<String?>(null)
     val activeTaskLabel: StateFlow<String?> = _activeTaskLabel.asStateFlow()
 
+    val effectiveApiRouting: StateFlow<com.example.core.EffectiveApiRouting> = runtime.effectiveApiRouting
+    val isMusicPlaying: StateFlow<Boolean> = runtime.isMusicPlaying
+    val activeMusicTitle: StateFlow<String> = runtime.activeMusicTitle
+    val happyPulseTick: StateFlow<Int> = runtime.happyPulseTick
+    val lastCompletedTaskLabel: StateFlow<String> = runtime.lastCompletedTaskLabel
+
+    private val _sessionOwnerLocked = MutableStateFlow(false)
+    val sessionOwnerLocked: StateFlow<Boolean> = _sessionOwnerLocked.asStateFlow()
+
+    @Volatile
+    private var introDelivered: Boolean = false
+
     private var chatJob: Job? = null
 
     init {
@@ -322,10 +334,14 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectConversation(id: Long) {
         _activeConversationId.value = id
+        viewModelScope.launch {
+            introDelivered = repository.getMessagesOnce(id).any { it.role == "assistant" }
+        }
     }
 
     fun startNewConversation() {
         _activeConversationId.value = null
+        introDelivered = false
         _chatUiState.value = ChatUiState.Idle
     }
 
@@ -341,19 +357,22 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
     fun sendChatMessage(rawPrompt: String, speakReply: Boolean? = null, voiceRmsDb: Float? = null) {
         val prompt = rawPrompt.trim()
         if (prompt.isBlank()) return
+        voiceManager.markVoiceActivity()
 
         val curSettings = settings.value
         val shouldSpeak = (speakReply ?: curSettings.autoSpeakReplies) && curSettings.voiceOutputEnabled
         if (voiceManager.matchesSleepCommand(prompt, curSettings.sleepCommand)) {
             voiceManager.setSleeping()
-            _voiceBannerMessage.value = "TURFA স্লিপ মোডে গেছে। জাগাতে \"${curSettings.wakeWord}\" বলো বা Orb-এ ট্যাপ করো।"
+            _voiceBannerMessage.value = "TURFA স্লিপ মোডে গেছে। জাগাতে \"হেই তুরফা\" বলো বা Orb-এ ট্যাপ করো।"
             return
         }
 
         val cleanedPrompt = if (voiceManager.matchesWakeWord(prompt, curSettings.wakeWord)) {
             voiceManager.wakeUp()
-            prompt.replace(Regex("(?i)${Regex.escape(curSettings.wakeWord)}|hey arfin"), "").trim()
-                .ifBlank { "হ্যালো ${curSettings.assistantName}, আমি শুনছি।" }
+            prompt.replace(
+                Regex("(?i)${Regex.escape(curSettings.wakeWord)}|hey turfa|hi turfa|hello turfa|hey torfa|hey arfin|হেই তুরফা|হে তুরফা|হাই তুরফা|হ্যালো তুরফা|তুরফা"),
+                ""
+            ).trim().ifBlank { "হ্যালো ${curSettings.assistantName}, আমি শুনছি।" }
         } else prompt
 
         if (chatJob?.isActive == true) {
@@ -438,13 +457,38 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
         val curSettings = settings.value
         var pipelineStarted = false
         try {
-            // If a live voice verification job just started from the current utterance, wait briefly for it
+            // Wait for end-of-speech speaker verification job when utterance came from microphone
             if (voiceRmsDb != null && liveSpeakerVerifyJob?.isActive == true) {
-                kotlinx.coroutines.withTimeoutOrNull(450L) {
+                kotlinx.coroutines.withTimeoutOrNull(1_200L) {
                     liveSpeakerVerifyJob?.join()
                 }
             }
             val liveVerification = if (voiceRmsDb != null) lastSpeakerVerification.value else null
+            val enrolledProfiles = repository.getAuthorizedVoiceProfiles()
+            val hasEnrolledOwnerProfile = enrolledProfiles.any { it.role.equals("OWNER", ignoreCase = true) }
+
+            val gate = com.example.voice.evaluateSpeakerGate(
+                voiceRmsDb = voiceRmsDb,
+                verification = liveVerification,
+                voiceRecognitionEnabled = curSettings.voiceRecognitionEnabled,
+                hasEnrolledOwnerProfile = hasEnrolledOwnerProfile,
+                blockUnknownVoiceActions = curSettings.blockUnknownVoiceActions,
+                isDeviceCommand = looksLikeDeviceActionCommand(cleanedPrompt),
+                sessionOwnerLocked = _sessionOwnerLocked.value
+            )
+            if (gate.verifiedOwner) {
+                _sessionOwnerLocked.value = true
+            }
+            if (!gate.allowed) {
+                voiceManager.stopSpeaking()
+                val warn = gate.denialMessageBn.ifBlank {
+                    "⚠ অপরিচিত কণ্ঠ শনাক্ত হয়েছে — মালিকের কণ্ঠে আবার বলো।"
+                }
+                _voiceBannerMessage.value = warn
+                _speakerStatusNotice.value = warn
+                recordCommandTurn(cleanedPrompt, warn, speakReply = shouldSpeak)
+                return
+            }
 
             // Check Voice-Triggered Macros first
             val matchedMacro = repository.getAllMacrosOnce().firstOrNull { macro ->
@@ -454,11 +498,31 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             }
             if (matchedMacro != null) {
                 handleVoiceTriggeredMacro(matchedMacro, shouldSpeak)
+                runtime.triggerHappyJump("Macro: ${matchedMacro.name}")
+                return
+            }
+
+            // Check if the user is teaching TURFA a persistent custom rule/behavior
+            com.example.ai.detectAndExtractTeachRule(cleanedPrompt)?.let { (ruleTitle, ruleContent) ->
+                repository.saveMemory(
+                    MemoryFactEntity(
+                        category = "User Rule",
+                        title = ruleTitle,
+                        content = ruleContent,
+                        source = "User Taught",
+                        isPinned = true
+                    )
+                )
+                val confirmMsg = "ঠিক আছে! আমি এটা মনে রেখেছি ও সেভ করে নিয়েছি: \"$ruleContent\"। এখন থেকে সবসময় এভাবেই কাজ ও রিপ্লাই করবো!"
+                _voiceBannerMessage.value = confirmMsg
+                runtime.triggerHappyJump("Rule Saved")
+                recordCommandTurn(cleanedPrompt, confirmMsg, speakReply = shouldSpeak)
                 return
             }
 
             // Check single, two-step, or multi-step screen/device commands (guarding against unknown voice when enabled)
             if (tryHandleQuickDeviceCommand(cleanedPrompt, shouldSpeak, liveVerification)) {
+                runtime.triggerHappyJump(cleanedPrompt.take(28))
                 return
             }
 
@@ -519,9 +583,14 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             val memories = if (emotionalSettings.longTermMemoryEnabled) repository.getTopMemories(15) else emptyList()
-            val customGeminiKey = credentialStore.getSecret(SecureCredentialStore.KEY_CUSTOM_GEMINI_API_KEY)
-            val activeApiSlot = apiSlotManager.getSlot(emotionalSettings.activeApiSlotId)?.takeIf { it.isConfigured() }
-            val botFileCtx = botFileManager.getActiveKnowledgeContext()
+            val routing = runtime.resolveEffectiveRouting(emotionalSettings)
+            val customGeminiKey = routing.customGeminiKey
+            val activeApiSlot = routing.externalOverrideSlot ?: routing.customGeminiSlot
+            val botFileCtx = if (routing.isGeminiPaused && botFileManager.getActiveFile()?.isExternalApiConfig() == true) {
+                ""
+            } else {
+                botFileManager.getActiveKnowledgeContext()
+            }
             val combinedContext = listOf(liveSearchContext, botFileCtx).filter { it.isNotBlank() }.joinToString("\n\n")
             val finalReply = StringBuilder()
 
@@ -549,7 +618,7 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
                 (normalizedEng == "Maya-1 Voice" && emotionalSettings.maya1BackendUrl.isNotBlank()) ||
                 (normalizedEng == "Cartesia" && cartesiaKey.isNotBlank()) ||
                 (normalizedEng == "ElevenLabs" && (elevenLabsKey.isNotBlank() || elevenLabsBackupKey.isNotBlank() || elevenLabsExtraKeys.isNotEmpty()))
-            val usePipelinedGeminiSpeech = shouldSpeak && settings.value.voiceOutputEnabled && !useExternalVoice
+            val usePipelinedGeminiSpeech = shouldSpeak && settings.value.voiceOutputEnabled && !useExternalVoice && !routing.isGeminiPaused
             val sentenceStreamer = if (usePipelinedGeminiSpeech) com.example.voice.VoiceSentenceStreamer() else null
             val hasMoreQueuedTurns = synchronized(pendingTurnQueue) { pendingTurnQueue.isNotEmpty() }
 
@@ -571,11 +640,17 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
 
-            val speakerContext = if (emotionalSettings.voiceRecognitionEnabled) {
-                (liveVerification ?: lastSpeakerVerification.value)?.toAiContextNote().orEmpty()
-            } else {
-                ""
-            }
+            val speakerContext = buildString {
+                if (emotionalSettings.voiceRecognitionEnabled) {
+                    (liveVerification ?: lastSpeakerVerification.value)?.toAiContextNote()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { appendLine(it) }
+                }
+                if (gate.contextNote.isNotBlank()) {
+                    appendLine(gate.contextNote)
+                }
+            }.trim()
+            val turnIntroDelivered = introDelivered || priorMessages.any { it.role == "assistant" }
 
             aiEngine.streamChat(
                 userMessage = cleanedPrompt,
@@ -586,7 +661,8 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
                 customApiKey = customGeminiKey,
                 activeApiSlot = activeApiSlot,
                 voiceFastMode = shouldSpeak,
-                speakerContext = speakerContext
+                speakerContext = speakerContext,
+                introDelivered = turnIntroDelivered
             ).collect { accumulated ->
                 finalReply.clear()
                 finalReply.append(accumulated)
@@ -602,16 +678,18 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
 
             val fullText = finalReply.toString()
             if (fullText.isNotBlank()) {
+                introDelivered = true
+                runtime.triggerHappyJump(cleanedPrompt.take(28))
                 repository.addMessage(
                     conversationId = convId,
                     role = "assistant",
                     content = fullText,
-                    modelName = activeApiSlot?.effectiveLabel() ?: curSettings.selectedModel,
+                    modelName = activeApiSlot?.effectiveLabel() ?: routing.statusLabel,
                     citations = citations
                 )
                 _chatUiState.value = ChatUiState.Idle
 
-                if (curSettings.longTermMemoryEnabled && curSettings.autoExtractFacts) {
+                if (!routing.isGeminiPaused && curSettings.longTermMemoryEnabled && curSettings.autoExtractFacts) {
                     viewModelScope.launch {
                         runCatching {
                             aiEngine.extractMemoryFactIfPresent(cleanedPrompt, curSettings)?.let { (cat, title, content) ->
@@ -683,7 +761,8 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             _navigateRequest.value = "study"
         }
         repository.recordMacroRun(macro, "Completed", "Triggered via voice/chat command")
-        val reply = "Activated macro \"${macro.name}\". Steps executed:\n${macro.stepsDelimited}"
+        val reply = "ঠিক হয়ে গেছে! \"${macro.name}\" ম্যাক্রো চালু করে দিয়েছি।"
+        _voiceBannerMessage.value = reply
         repository.addMessage(convId, "assistant", reply, modelName = "ARFIN Macro Engine")
         if (speakReply) speakText(reply)
     }
@@ -715,7 +794,13 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             }
         )
         if (!handled) return false
-        val finalMsg = reply.ifBlank { "কাজটা করে দিয়েছি।" }
+        val rawReply = reply.trim()
+        val finalMsg = when {
+            rawReply.isBlank() -> "ঠিক হয়ে গেছে, কাজটি করে দিয়েছি!"
+            rawReply.contains("ঠিক") || rawReply.contains("হয়ে গেছে") || rawReply.contains("করে দিয়েছি") || rawReply.contains("done", ignoreCase = true) -> rawReply
+            else -> "ঠিক হয়ে গেছে! $rawReply"
+        }
+        _voiceBannerMessage.value = finalMsg
         recordCommandTurn(prompt, finalMsg, speakReply)
         return true
     }
@@ -723,10 +808,10 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
     private fun looksLikeDeviceActionCommand(prompt: String): Boolean {
         val lower = prompt.lowercase()
         return listOf(
-            "open ", "launch ", "call ", "dial ", "sms", "message ", "whatsapp",
+            "open ", "launch ", "call", "dial", "sms", "message", "whatsapp",
             "torch", "flashlight", "wifi", "bluetooth", "volume", "brightness",
             "alarm", "timer", "settings", "youtube", "খোল", "কল", "মেসেজ",
-            "লাইট", "টর্চ", "অ্যালার্ম", "টাইমার", "সাউন্ড", "ভলিউম"
+            "লাইট", "টর্চ", "অ্যালার্ম", "টাইমার", "সাউন্ড", "ভলিউম", "ব্রাইটনেস"
         ).any { it in lower }
     }
 
@@ -915,6 +1000,42 @@ class ArfinMainViewModel(application: Application) : AndroidViewModel(applicatio
             cartesiaApiKey = cartesiaKey,
             onDone = onDone
         )
+    }
+
+    suspend fun speakTextAndWait(text: String, timeoutMs: Long = 12_000L) {
+        val cur = settings.value
+        if (!cur.voiceOutputEnabled || text.isBlank()) return
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            kotlinx.coroutines.suspendCancellableCoroutine<Unit> { cont ->
+                speakText(text) {
+                    if (cont.isActive) cont.resume(Unit) {}
+                }
+            }
+        }
+    }
+
+    fun getSavedChatGptSlot(): com.example.core.ApiSlotConfig? =
+        apiSlotManager.getSlot(com.example.core.ApiSlotManager.SLOT_2)
+            ?.takeIf { it.type == com.example.core.ApiSlotType.OPENAI_COMPAT }
+
+    fun activateChatGpt(apiKey: String, modelName: String = "gpt-4o-mini") {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) return
+        val slot = com.example.core.ApiSlotConfig(
+            id = com.example.core.ApiSlotManager.SLOT_2,
+            displayTitle = "ChatGPT (OpenAI)",
+            name = "ChatGPT",
+            type = com.example.core.ApiSlotType.OPENAI_COMPAT,
+            endpointUrl = "https://api.openai.com/v1",
+            apiKey = cleanKey,
+            modelName = modelName.trim().ifBlank { "gpt-4o-mini" }
+        )
+        apiSlotManager.saveSlot(slot)
+        selectActiveApiSlot(com.example.core.ApiSlotManager.SLOT_2)
+    }
+
+    fun deactivateChatGpt() {
+        activateDefaultCloud()
     }
 
     fun saveOnboardingApiKeys(

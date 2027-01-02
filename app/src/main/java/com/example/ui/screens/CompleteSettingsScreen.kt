@@ -316,7 +316,7 @@ fun CompleteSettingsScreen(
                     val isGeminiNaturalActive = normalizedVoiceEngine == "Gemini Natural"
                     val geminiNaturalTint = if (isGeminiNaturalActive) com.example.ui.theme.ArfinEmerald else MaterialTheme.colorScheme.primary
                     val geminiVoices = remember {
-                        listOf("Kore", "Aoede", "Leda", "Zephyr", "Puck", "Charon", "Fenrir")
+                        listOf("Kore", "Aoede", "Leda", "Zephyr")
                     }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -957,6 +957,66 @@ fun CompleteSettingsScreen(
                     Slider(value = settings.temperature, onValueChange = { v -> save { it.copy(temperature = v) } }, valueRange = 0.0f..1.0f)
                     SettingsToggleRow("Streaming Responses", settings.streamingEnabled) { c -> save { it.copy(streamingEnabled = c) } }
                     SettingsToggleRow("Auto Web Search in Chat", settings.webSearchInChat) { c -> save { it.copy(webSearchInChat = c) } }
+
+                    // ChatGPT (OpenAI) Direct Conversation Card
+                    val existingChatGptSlot = remember(settings.activeApiSlotId) { mainViewModel.getSavedChatGptSlot() }
+                    var chatGptKeyInput by remember(existingChatGptSlot?.apiKey) { mutableStateOf(existingChatGptSlot?.apiKey.orEmpty()) }
+                    var chatGptModel by remember(existingChatGptSlot?.modelName) { mutableStateOf(existingChatGptSlot?.modelName?.ifBlank { "gpt-4o-mini" } ?: "gpt-4o-mini") }
+                    val isChatGptActive = settings.activeApiSlotId == com.example.core.ApiSlotManager.SLOT_2 && existingChatGptSlot?.isConfigured() == true
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isChatGptActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, if (isChatGptActive) com.example.ui.theme.ArfinEmerald else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth().testTag("settings_chatgpt_card")
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (isChatGptActive) "ChatGPT চালু আছে ($chatGptModel)" else "ChatGPT দিয়ে কথা বলো (OpenAI)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "তোমার নিজের OpenAI API Key (sk-...) বসালেই তুরফা সরাসরি ChatGPT দিয়ে উত্তর ও কোডিং করবে।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedTextField(
+                                value = chatGptKeyInput,
+                                onValueChange = { chatGptKeyInput = it },
+                                label = { Text("OpenAI API Key (sk-...)") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("settings_chatgpt_key_input")
+                            )
+                            SettingsChoiceRow("ChatGPT Model", listOf("gpt-4o-mini", "gpt-4o"), chatGptModel) { m -> chatGptModel = m }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                Button(
+                                    onClick = {
+                                        if (chatGptKeyInput.isNotBlank()) {
+                                            mainViewModel.activateChatGpt(chatGptKeyInput, chatGptModel)
+                                            statusNotice = "ChatGPT ($chatGptModel) চালু হয়েছে — এখন সরাসরি কথা বলো!"
+                                        } else {
+                                            statusNotice = "আগে OpenAI API Key বসাও।"
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_chatgpt_activate_button")
+                                ) {
+                                    Text(if (isChatGptActive) "Update ChatGPT" else "ChatGPT চালু করো")
+                                }
+                                if (isChatGptActive) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            mainViewModel.deactivateChatGpt()
+                                            statusNotice = "Gemini Flash-এ ফিরে আসা হয়েছে।"
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("settings_chatgpt_disable_button")
+                                    ) {
+                                        Text("Gemini চালু")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -993,6 +1053,49 @@ fun CompleteSettingsScreen(
                     SettingsToggleRow("Long-Term Memory", settings.longTermMemoryEnabled) { c -> save { it.copy(longTermMemoryEnabled = c) } }
                     SettingsToggleRow("Conversation Memory", settings.conversationMemoryEnabled) { c -> save { it.copy(conversationMemoryEnabled = c) } }
                     SettingsToggleRow("Auto-Extract Facts from Chat", settings.autoExtractFacts) { c -> save { it.copy(autoExtractFacts = c) } }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    val autoReplyLog by ArfinNotificationListenerService.autoReplyHistory.collectAsStateWithLifecycle()
+                    var autoReplyRuleDraft by remember(settings.autoReplyCustomInstruction) { mutableStateOf(settings.autoReplyCustomInstruction) }
+                    Text(
+                        text = "সব প্ল্যাটফর্মে অটো-রিপ্লাই (WhatsApp, Messenger, Instagram, Telegram, SMS, Discord, IMO)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    SettingsToggleRow("Auto-Reply চালু রাখো (সব অ্যাপ)", settings.autoReplyEnabled) { c ->
+                        save { it.copy(autoReplyEnabled = c) }
+                        statusNotice = if (c) "সব প্ল্যাটফর্মে অটো-রিপ্লাই চালু হয়েছে!" else "অটো-রিপ্লাই বন্ধ করা হয়েছে।"
+                    }
+                    Text(
+                        text = "Notification Access: ${if (notifConnected) "চালু আছে" else "বন্ধ — নিচের বাটনে চালু করো"} • মোট অটো-রিপ্লাই পাঠানো: ${autoReplyLog.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (notifConnected) com.example.ui.theme.ArfinEmerald else MaterialTheme.colorScheme.error
+                    )
+                    OutlinedTextField(
+                        value = autoReplyRuleDraft,
+                        onValueChange = { autoReplyRuleDraft = it },
+                        label = { Text("অটো-রিপ্লাই নির্দেশনা (তুমি যেভাবে বলবে)") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_auto_reply_instruction_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                save { it.copy(autoReplyCustomInstruction = autoReplyRuleDraft.trim()) }
+                                statusNotice = "অটো-রিপ্লাই নির্দেশনা সেভ হয়েছে!"
+                            },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("settings_auto_reply_save_button")
+                        ) {
+                            Text("নির্দেশনা সেভ করো")
+                        }
+                        if (!notifConnected) {
+                            OutlinedButton(
+                                onClick = { mainViewModel.phoneControl.openNotificationListenerSettings() },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("settings_open_notif_access_button")
+                            ) {
+                                Text("Allow Access")
+                            }
+                        }
+                    }
                     OutlinedButton(onClick = { onNavigate("memory") }, modifier = Modifier.fillMaxWidth()) { Text("Manage Memory Vault") }
                 }
             }

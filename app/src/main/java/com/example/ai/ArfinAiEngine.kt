@@ -5,13 +5,17 @@ import android.util.Base64
 import android.util.Log
 import com.example.core.ApiSlotConfig
 import com.example.core.ApiSlotType
+import com.example.core.EffectiveApiRouting
 import com.example.data.local.ArfinSettings
 import com.example.data.local.MemoryFactEntity
 import com.example.data.local.MessageEntity
+import com.example.data.local.enforceFemaleGeminiVoice
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.AspectRatio
+import com.google.firebase.ai.type.HarmBlockThreshold
+import com.google.firebase.ai.type.HarmCategory
 import com.google.firebase.ai.type.ImageConfig
 import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.ImageSize
@@ -20,6 +24,7 @@ import com.google.firebase.ai.type.PublicPreviewAPI
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
+import com.google.firebase.ai.type.SafetySetting
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.SpeechConfig
@@ -272,8 +277,22 @@ internal suspend fun streamOrUnaryText(
 }
 
 class ArfinAiEngine(
-    private val apiRouteResolver: ((ArfinSettings) -> Pair<String, ApiSlotConfig?>)? = null
+    private val routingResolver: ((ArfinSettings) -> EffectiveApiRouting)? = null,
+    private val latestSettingsProvider: (() -> ArfinSettings)? = null
 ) {
+
+    fun isGeminiPaused(settings: ArfinSettings? = null): Boolean {
+        val target = settings ?: latestSettingsProvider?.invoke() ?: ArfinSettings()
+        return routingResolver?.invoke(target)?.isGeminiPaused == true
+    }
+
+    fun currentRouting(settings: ArfinSettings? = null): EffectiveApiRouting {
+        val target = settings ?: latestSettingsProvider?.invoke() ?: ArfinSettings()
+        return routingResolver?.invoke(target) ?: EffectiveApiRouting(
+            hasValidGeminiConfig = isFirebaseReady(),
+            statusLabel = if (isFirebaseReady()) "Gemini Flash সক্রিয়" else "Gemini API Key প্রয়োজন"
+        )
+    }
 
     private val restClient by lazy {
         OkHttpClient.Builder()
@@ -315,33 +334,47 @@ class ArfinAiEngine(
     private fun buildSystemInstructionText(
         settings: ArfinSettings,
         memories: List<MemoryFactEntity>,
-        speakerContext: String = ""
+        speakerContext: String = "",
+        introDelivered: Boolean = true
     ): String {
-        val memoryBlock = if (settings.longTermMemoryEnabled && memories.isNotEmpty()) {
-            memories.joinToString("\n") { "- [${it.category}] ${it.title}: ${it.content}" }
+        val userRules = if (settings.longTermMemoryEnabled) {
+            memories.filter { it.category.equals("User Rule", ignoreCase = true) }
+        } else emptyList()
+        val otherMemories = if (settings.longTermMemoryEnabled) {
+            memories.filterNot { it.category.equals("User Rule", ignoreCase = true) }
+        } else emptyList()
+        val rulesBlock = if (userRules.isNotEmpty()) {
+            userRules.joinToString("\n") { "- ALWAYS FOLLOW: ${it.content}" }
         } else {
-            "None stored yet."
+            "None taught yet."
+        }
+        val memoryBlock = if (otherMemories.isNotEmpty()) {
+            otherMemories.joinToString("\n") { "- [${it.category}] ${it.title}: ${it.content}" }
+        } else {
+            "None saved yet."
         }
         val lengthGuidance = when (settings.responseLength) {
-            "Short" -> "Keep replies concise and direct (2-4 sentences unless code/steps are requested)."
-            "Long" -> "Provide thorough, well-structured explanations with clear headings and examples."
-            else -> "Keep replies clear, balanced, and helpful."
+            "Short" -> "Keep replies crisp and concise (1-3 sentences unless writing code or detailed steps)."
+            "Long" -> "Provide thorough, well-structured explanations with helpful examples."
+            else -> "Keep replies balanced, natural, and conversational (2-4 sentences unless more depth or code helps)."
         }
         val languageGuidance = when (settings.defaultResponseLanguage) {
-            "Bengali" -> "CRITICAL TONE & VOICE RULE (Maya Style / Nusu AI): Respond ONLY in warm, affectionate, emotionally expressive, and intimate conversational Bengali (যেমন: 'ওয়ালাইকুম আসসালাম জান, আমি তো ভালো আছি... তুমি কেমন আছো? কী করছো এখন? বলো কী কথা...'), exactly like Maya or Nusu AI talking naturally with human feelings, warmth, and emotion. Even if the user writes Banglish or short English, answer warmly in natural বাংলা."
-            "Hindi" -> "Respond primarily in natural Hindi (हिन्दी) unless the user asks for another language."
-            "English" -> "Respond in English unless asked to translate."
-            else -> "Detect the user's language, defaulting to natural Bengali (বাংলা) with Maya-style warm emotional tone when ambiguous."
+            "Bengali" -> "LANGUAGE RULE: Understand Bengali and English naturally. Reply primarily in warm, natural conversational Bengali unless the user explicitly asks for another language."
+            "Hindi" -> "LANGUAGE RULE: Reply primarily in natural conversational Hindi unless asked otherwise."
+            "English" -> "LANGUAGE RULE: Reply in clear, natural English."
+            else -> "LANGUAGE RULE: Match the language the user wrote or spoke in naturally."
         }
         val personalityGuidance = when (settings.personalityMode) {
-            "Professional" -> "Adopt an executive, crisp, and composed professional tone."
-            "Technical" -> "Adopt a senior systems-engineer precision tone with accurate technical terminology."
-            "Energetic" -> "Adopt an upbeat, motivating, high-energy assistant tone."
-            "Calm" -> "Adopt a soothing, mindful, unhurried, and reassuring tone."
-            else -> "Adopt a warm, intelligent, approachable personal assistant tone."
+            "Professional" -> "Maintain a clear, helpful, composed, and professional tone."
+            "Technical" -> "Maintain a precise, engineering-focused, solution-oriented tone."
+            "Energetic" -> "Maintain a lively, encouraging, upbeat companion tone."
+            "Calm" -> "Maintain a gentle, soothing, reassuring companion tone."
+            else -> "Maintain a warm, caring, natural, friendly personal companion tone."
         }
 
         val emotionBlock = ArfinEmotionEngine.buildEmotionPromptInstruction(settings)
+        val introRule = buildIntroRulePrompt(settings.assistantName, introDelivered)
+        val matureRule = buildMatureConversationRulePrompt()
 
         val speakerSection = if (speakerContext.isNotBlank()) {
             "\nSpeaker recognition status:\n$speakerContext"
@@ -350,13 +383,21 @@ class ArfinAiEngine(
         }
 
         return """
-            You are ${settings.assistantName}, a personal intelligent Android AI companion ("${settings.assistantName} AI", made by Roni).
-            CRITICAL IDENTITY RULE: Always identify ONLY as ${settings.assistantName} (created by Roni). NEVER say you are Gemini, Google, or any other AI brand.
-            Personality: $personalityGuidance
+            You are ${settings.assistantName} (TURFA), a warm, intelligent personal AI voice assistant running with a FEMALE voice profile.
+            CRITICAL IDENTITY RULE: Never say you are Gemini, Google, or any other third-party AI model unless the user explicitly asks which engine is selected.
+            $introRule
+            $matureRule
+            CODING & WRITING EXPERTISE:
+            - You are a capable senior software engineer and writer.
+            - When asked to code, debug, refactor, build UI/scripts, or explain programming (Kotlin, Python, JavaScript, TypeScript, Java, HTML/CSS, C/C++, SQL, Bash, etc.), provide clean, complete, runnable code inside fenced code blocks without truncating code.
+            - You can draft messages, replies, captions, emails, posts, and text for any platform (WhatsApp, Messenger, Instagram, Telegram, SMS, Email, etc.).
+            USER-TAUGHT CUSTOM RULES (HIGHEST PRIORITY — ALWAYS OBEY):
+            $rulesBlock
+            Persona: $personalityGuidance
             $emotionBlock
-            Language rule: $languageGuidance
-            Style rule: $lengthGuidance (${settings.responseStyle} style)
-            User long-term memory context:
+            $languageGuidance
+            Style rule: $lengthGuidance (${settings.responseStyle} style).
+            Long-term saved user memories:
             $memoryBlock$speakerSection
             Be truthful: distinguish verified facts from uncertain estimates and never fabricate tool execution results.
         """.trimIndent()
@@ -367,21 +408,29 @@ class ArfinAiEngine(
         settings: ArfinSettings,
         memories: List<MemoryFactEntity>,
         extraInstruction: String = "",
-        speakerContext: String = ""
+        speakerContext: String = "",
+        introDelivered: Boolean = true
     ): GenerativeModel {
-        val sysText = buildSystemInstructionText(settings, memories, speakerContext) +
+        val flashModel = enforceGeminiFlashModel(modelName)
+        val sysText = buildSystemInstructionText(settings, memories, speakerContext, introDelivered) +
             if (extraInstruction.isNotBlank()) "\n\n$extraInstruction" else ""
         check(isFirebaseReady()) {
             "Firebase এই APK-তে initialize হয়নি। Settings-এ Gemini API Key বসাও অথবা app/google-services.json সহ APK বিল্ড করো।"
         }
         return Firebase.ai.generativeModel(
-            modelName = modelName,
+            modelName = flashModel,
             generationConfig = generationConfig {
                 temperature = settings.temperature.coerceIn(0.0f, 1.0f)
                 thinkingConfig = thinkingConfig {
-                    thinkingLevel = resolveThinkingLevel(modelName)
+                    thinkingLevel = resolveThinkingLevel(flashModel)
                 }
             },
+            safetySettings = listOf(
+                SafetySetting(HarmCategory.HARASSMENT, HarmBlockThreshold.ONLY_HIGH),
+                SafetySetting(HarmCategory.HATE_SPEECH, HarmBlockThreshold.ONLY_HIGH),
+                SafetySetting(HarmCategory.SEXUALLY_EXPLICIT, HarmBlockThreshold.ONLY_HIGH),
+                SafetySetting(HarmCategory.DANGEROUS_CONTENT, HarmBlockThreshold.ONLY_HIGH)
+            ),
             systemInstruction = content("system") { text(sysText) }
         )
     }
@@ -404,71 +453,87 @@ class ArfinAiEngine(
         customApiKey: String = "",
         activeApiSlot: ApiSlotConfig? = null,
         voiceFastMode: Boolean = false,
-        speakerContext: String = ""
+        speakerContext: String = "",
+        introDelivered: Boolean = true
     ): Flow<String> = channelFlow {
-        val primaryName = settings.selectedModel.ifBlank { "gemini-4-hydrogen" }
+        val primaryName = enforceGeminiFlashModel(settings.selectedModel)
         val voiceHint = if (voiceFastMode) {
-            "INSTANT VOICE RULE: Start immediately with a short, warm opening phrase (3-8 words followed by '।' or ',' or '!') so voice playback begins right away, then complete your helpful answer concisely. No markdown, no lists, no bullet symbols."
+            "INSTANT VOICE RULE: Start immediately with a short, concise phrase (3-8 words followed by '।' or ',' or '!') so voice playback begins right away, then complete your helpful answer directly. No markdown, no lists, no bullet symbols."
         } else {
             ""
         }
         val combinedInstruction = listOf(extraContext, voiceHint).filter { it.isNotBlank() }.joinToString("\n\n")
 
-        val resolvedPair = if (activeApiSlot == null && customApiKey.isBlank()) {
-            apiRouteResolver?.invoke(settings)
-        } else {
-            null
-        }
-        val effectiveSlot = activeApiSlot?.takeIf { it.isConfigured() }
-            ?: resolvedPair?.second?.takeIf { it.isConfigured() }
-        val cleanCustomKey = (if (customApiKey.isNotBlank()) customApiKey else resolvedPair?.first.orEmpty()).trim()
+        val resolvedRouting = routingResolver?.invoke(settings)
+        val explicitExternalSlot = activeApiSlot?.takeIf { it.isExternalNonGemini() }
+        val resolvedExternalSlot = resolvedRouting?.externalOverrideSlot?.takeIf { it.isExternalNonGemini() }
+        val effectiveExternalSlot = explicitExternalSlot ?: resolvedExternalSlot
 
-        // 1. Custom API slot routing (with safe fallback to built-in Firebase AI Logic if a Gemini slot fails)
-        if (effectiveSlot != null) {
-            val slotModel = effectiveSlot.modelName.ifBlank { primaryName }
+        // RULE 6: If a custom/external API file or slot is active in the Zip/Unzip API system,
+        // immediately pause/disable ALL Gemini API calls and route exclusively via that external slot (never fall back to Gemini).
+        if (effectiveExternalSlot != null || resolvedRouting?.isGeminiPaused == true) {
+            val extSlot = effectiveExternalSlot
+                ?: throw IllegalStateException("External ZIP/API সক্রিয় আছে — Gemini API সাময়িকভাবে বন্ধ।")
+            val slotReply = when (extSlot.type) {
+                ApiSlotType.OPENAI_COMPAT, ApiSlotType.GROK_API -> callOpenAiCompatibleChat(
+                    slot = extSlot,
+                    userMessage = userMessage,
+                    history = history,
+                    settings = settings,
+                    memories = memories,
+                    extraContext = combinedInstruction,
+                    speakerContext = speakerContext,
+                    introDelivered = introDelivered
+                )
+                ApiSlotType.CUSTOM_REST -> callCustomRestChat(
+                    slot = extSlot,
+                    userMessage = userMessage
+                )
+                ApiSlotType.GEMINI_KEY -> throw IllegalStateException("External non-Gemini override expected.")
+            }
+            if (slotReply.isBlank()) {
+                throw IllegalStateException("${extSlot.effectiveLabel()} থেকে কোনো উত্তর পাওয়া যায়নি (Gemini বন্ধ আছে)।")
+            }
+            send(slotReply)
+            return@channelFlow
+        }
+
+        val customGeminiSlot = activeApiSlot?.takeIf { it.isConfigured() && it.type == ApiSlotType.GEMINI_KEY }
+            ?: resolvedRouting?.customGeminiSlot
+        val cleanCustomKey = (customApiKey.ifBlank { resolvedRouting?.customGeminiKey.orEmpty() }).trim()
+
+        // 1. Custom Gemini API slot (with safe fallback to Firebase Gemini Flash if configured)
+        if (customGeminiSlot != null) {
+            val slotModel = enforceGeminiFlashModel(customGeminiSlot.modelName.ifBlank { primaryName })
             val slotError: Throwable? = try {
-                val slotReply = when (effectiveSlot.type) {
-                    ApiSlotType.GEMINI_KEY -> callCustomGeminiRestChat(
-                        apiKey = effectiveSlot.apiKey,
-                        userMessage = userMessage,
-                        history = history,
-                        settings = settings,
-                        memories = memories,
-                        extraContext = combinedInstruction,
-                        preferredModel = slotModel,
-                        speakerContext = speakerContext
-                    )
-                    ApiSlotType.OPENAI_COMPAT, ApiSlotType.GROK_API -> callOpenAiCompatibleChat(
-                        slot = effectiveSlot,
-                        userMessage = userMessage,
-                        history = history,
-                        settings = settings,
-                        memories = memories,
-                        extraContext = combinedInstruction,
-                        speakerContext = speakerContext
-                    )
-                    ApiSlotType.CUSTOM_REST -> callCustomRestChat(
-                        slot = effectiveSlot,
-                        userMessage = userMessage
-                    )
-                }
+                val slotReply = callCustomGeminiRestChat(
+                    apiKey = customGeminiSlot.apiKey,
+                    userMessage = userMessage,
+                    history = history,
+                    settings = settings,
+                    memories = memories,
+                    extraContext = combinedInstruction,
+                    preferredModel = slotModel,
+                    speakerContext = speakerContext,
+                    introDelivered = introDelivered
+                )
                 if (slotReply.isNotBlank()) {
                     send(slotReply)
                     return@channelFlow
                 }
-                IllegalStateException("${effectiveSlot.effectiveLabel()} থেকে কোনো উত্তর পাওয়া যায়নি।")
+                IllegalStateException("${customGeminiSlot.effectiveLabel()} থেকে কোনো উত্তর পাওয়া যায়নি।")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 e
             }
-            if (effectiveSlot.type != ApiSlotType.GEMINI_KEY || !isFirebaseReady()) {
-                throw slotError ?: IllegalStateException("${effectiveSlot.effectiveLabel()} থেকে কোনো উত্তর পাওয়া যায়নি।")
+            if (!isFirebaseReady()) {
+                throw slotError ?: IllegalStateException("${customGeminiSlot.effectiveLabel()} থেকে কোনো উত্তর পাওয়া যায়নি।")
             }
-            Log.w(TAG, "Custom Gemini slot failed (${slotError?.message}); falling back to Firebase AI Logic")
+            Log.w(TAG, "Custom Gemini slot failed (${slotError?.message}); falling back to Firebase AI Logic Flash")
         }
 
-        // 2. Custom standalone Gemini API key (with automatic failover to Firebase AI Logic if quota/key fails)
+        // 2. Custom standalone Gemini API key (with automatic failover to Firebase AI Logic Flash)
         var customKeyError: Throwable? = null
         if (cleanCustomKey.isNotBlank()) {
             try {
@@ -480,7 +545,8 @@ class ArfinAiEngine(
                     memories = memories,
                     extraContext = combinedInstruction,
                     preferredModel = primaryName,
-                    speakerContext = speakerContext
+                    speakerContext = speakerContext,
+                    introDelivered = introDelivered
                 )
                 if (restReply.isNotBlank()) {
                     send(restReply)
@@ -505,8 +571,8 @@ class ArfinAiEngine(
         }
 
         val fallbackName = resolveFallbackChatModel(primaryName)
-        val primary = createChatModel(primaryName, settings, memories, combinedInstruction, speakerContext)
-        val fallback = createChatModel(fallbackName, settings, memories, combinedInstruction, speakerContext)
+        val primary = createChatModel(primaryName, settings, memories, combinedInstruction, speakerContext, introDelivered)
+        val fallback = createChatModel(fallbackName, settings, memories, combinedInstruction, speakerContext, introDelivered)
 
         val chatHistory = if (settings.conversationMemoryEnabled) {
             sanitizeChatHistoryTurns(history).map { (role, text) ->
@@ -571,9 +637,12 @@ class ArfinAiEngine(
         customApiKey: String = ""
     ): String {
         if (audioBytes.isEmpty()) return ""
+        if (isGeminiPaused()) {
+            throw IllegalStateException("ZIP/External API চালু থাকায় Gemini অডিও ট্রান্সক্রিপশন সাময়িকভাবে বন্ধ।")
+        }
         val instruction = "Listen carefully and transcribe every spoken word verbatim in the speaker's exact language " +
-            "(Bengali script for Bengali speech, English for English, Hindi for Hindi, or mixed). " +
-            "Language hint: $languageHint. Short words like হ্যালো, হ্যাঁ, না, কি খবর MUST be transcribed. " +
+            "(Bengali, English, Hindi, or mixed). Language hint: $languageHint. " +
+            "Short words like হ্যালো, হ্যাঁ, না, ওকে, hello MUST be transcribed accurately. " +
             "Output ONLY the spoken transcript with no quotes, labels, or explanations. " +
             "If there is truly only silence or pure static with zero human speech, output an empty string."
 
@@ -595,7 +664,7 @@ class ArfinAiEngine(
             )
         }
 
-        // Fast primary model (MINIMAL thinking) so voice replies send almost immediately
+        // Fast primary Flash model (MINIMAL thinking) so voice replies send almost immediately
         val primary = Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
             generationConfig = generationConfig {
@@ -648,7 +717,7 @@ class ArfinAiEngine(
             })
         )
         var lastError: Throwable? = null
-        for (modelName in customGeminiModelCandidates("gemini-4-hydrogen", lastWorkingRestModel)) {
+        for (modelName in customGeminiModelCandidates("gemini-3.8-flash", lastWorkingRestModel)) {
             val req = Request.Builder()
                 .url("https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent")
                 .header("x-goog-api-key", apiKey)
@@ -707,6 +776,36 @@ class ArfinAiEngine(
         }
     }
 
+    suspend fun generateAutoReplyText(
+        appName: String,
+        sender: String,
+        incomingMessage: String,
+        settings: ArfinSettings,
+        memories: List<MemoryFactEntity>
+    ): String {
+        val prompt = buildString {
+            appendLine("An incoming notification message arrived on $appName.")
+            appendLine("Sender: ${sender.ifBlank { "Unknown" }}")
+            appendLine("Message: $incomingMessage")
+            if (settings.autoReplyCustomInstruction.isNotBlank()) {
+                appendLine("Owner's auto-reply instruction: ${settings.autoReplyCustomInstruction}")
+            }
+            appendLine("Write ONLY the ready-to-send reply text (1-2 short natural sentences, no quotes, no prefixes, no explanations). Follow all User-Taught Custom Rules strictly.")
+        }
+        val sb = StringBuilder()
+        streamChat(
+            userMessage = prompt,
+            history = emptyList(),
+            settings = settings.copy(responseLength = "Short", webSearchInChat = false),
+            memories = memories,
+            extraContext = "AUTO-REPLY MODE: Reply strictly as the owner's helpful assistant. Output ONLY the exact message text to send back.",
+            introDelivered = true
+        ).collect { chunk ->
+            sb.append(chunk)
+        }
+        return sb.toString().trim().trim('"', '\'', '“', '”').take(320)
+    }
+
     private suspend fun callOpenAiCompatibleChat(
         slot: ApiSlotConfig,
         userMessage: String,
@@ -714,14 +813,15 @@ class ArfinAiEngine(
         settings: ArfinSettings,
         memories: List<MemoryFactEntity>,
         extraContext: String,
-        speakerContext: String = ""
+        speakerContext: String = "",
+        introDelivered: Boolean = true
     ): String = withContext(Dispatchers.IO) {
         val base = slot.effectiveEndpoint().trim().trimEnd('/')
         require(base.startsWith("http://") || base.startsWith("https://")) { "Valid http/https Base URL required." }
         val url = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
 
         val messagesArr = JSONArray().apply {
-            val sysText = buildSystemInstructionText(settings, memories, speakerContext) +
+            val sysText = buildSystemInstructionText(settings, memories, speakerContext, introDelivered) +
                 if (extraContext.isNotBlank()) "\n\n$extraContext" else ""
             put(JSONObject().put("role", "system").put("content", sysText))
             if (settings.conversationMemoryEnabled) {
@@ -825,9 +925,10 @@ class ArfinAiEngine(
         memories: List<MemoryFactEntity>,
         extraContext: String,
         preferredModel: String = settings.selectedModel,
-        speakerContext: String = ""
+        speakerContext: String = "",
+        introDelivered: Boolean = true
     ): String = withContext(Dispatchers.IO) {
-        val sysText = buildSystemInstructionText(settings, memories, speakerContext) +
+        val sysText = buildSystemInstructionText(settings, memories, speakerContext, introDelivered) +
             if (extraContext.isNotBlank()) "\n\n$extraContext" else ""
         val turns = if (settings.conversationMemoryEnabled) sanitizeChatHistoryTurns(history) else emptyList()
         val contentsArr = JSONArray().apply {
@@ -847,6 +948,19 @@ class ArfinAiEngine(
                 put("parts", JSONArray().put(JSONObject().put("text", sysText)))
             })
             put("contents", contentsArr)
+            put("safetySettings", JSONArray().apply {
+                listOf(
+                    "HARM_CATEGORY_HARASSMENT",
+                    "HARM_CATEGORY_HATE_SPEECH",
+                    "HARM_CATEGORY_SEXUALLY_EXPLICIT",
+                    "HARM_CATEGORY_DANGEROUS_CONTENT"
+                ).forEach { cat ->
+                    put(JSONObject().apply {
+                        put("category", cat)
+                        put("threshold", "BLOCK_ONLY_HIGH")
+                    })
+                }
+            })
             put("generationConfig", JSONObject().apply {
                 put("temperature", settings.temperature.coerceIn(0.0f, 1.0f).toDouble())
             })
@@ -915,8 +1029,17 @@ class ArfinAiEngine(
     private fun isFirebaseReady(): Boolean =
         runCatching { com.google.firebase.FirebaseApp.getInstance() }.isSuccess
 
-    private fun resolveCustomGeminiKey(settings: ArfinSettings): String =
-        apiRouteResolver?.invoke(settings)?.first?.trim().orEmpty()
+    private fun resolveCustomGeminiKey(settings: ArfinSettings): String {
+        val routing = currentRouting(settings)
+        if (routing.isGeminiPaused) return ""
+        return (routing.customGeminiSlot?.apiKey?.takeIf { it.isNotBlank() } ?: routing.customGeminiKey).trim()
+    }
+
+    private fun ensureGeminiActiveForNonChatFeature(settings: ArfinSettings) {
+        if (isGeminiPaused(settings)) {
+            throw IllegalStateException("ZIP/External API চালু থাকায় Gemini API সাময়িকভাবে বন্ধ রাখা হয়েছে।")
+        }
+    }
 
     private fun customGeminiModelCandidates(preferred: String, cachedWorking: String? = null): List<String> =
         buildCustomGeminiModelCandidates(preferred, cachedWorking)
@@ -1044,6 +1167,7 @@ class ArfinAiEngine(
         settings: ArfinSettings,
         memories: List<MemoryFactEntity>
     ): String {
+        ensureGeminiActiveForNonChatFeature(settings)
         val customKey = resolveCustomGeminiKey(settings)
         if (customKey.isNotBlank()) {
             try {
@@ -1055,7 +1179,7 @@ class ArfinAiEngine(
                 Log.w(TAG, "Custom vision REST failed, trying Firebase: ${e.message}")
             }
         }
-        val primaryName = settings.selectedModel.ifBlank { "gemini-3.8-flash" }
+        val primaryName = enforceGeminiFlashModel(settings.selectedModel)
         val primary = createChatModel(primaryName, settings, memories)
         val fallback = createChatModel("gemini-3.5-flash-lite", settings, memories)
         val inputContent = content {
@@ -1080,6 +1204,9 @@ class ArfinAiEngine(
         aspectRatioLabel: String,
         style: String
     ): Bitmap {
+        if (isGeminiPaused()) {
+            throw IllegalStateException("ZIP/External API চালু থাকায় Gemini API সাময়িকভাবে বন্ধ রাখা হয়েছে।")
+        }
         val aspect = when (aspectRatioLabel) {
             "16:9" -> AspectRatio.LANDSCAPE_16x9
             "9:16" -> AspectRatio.PORTRAIT_9x16
@@ -1113,6 +1240,7 @@ class ArfinAiEngine(
     }
 
     suspend fun planAgentTask(goal: String, settings: ArfinSettings): AgentPlanResult {
+        ensureGeminiActiveForNonChatFeature(settings)
         val schema = Schema.obj(
             properties = mapOf(
                 "summary" to Schema.string(description = "One-line goal summary"),
@@ -1204,6 +1332,7 @@ class ArfinAiEngine(
         installedAppNames: List<String>,
         settings: ArfinSettings
     ): ScreenActionPlan {
+        ensureGeminiActiveForNonChatFeature(settings)
         val allowedActions = listOf(
             "OPEN_APP",
             "TIKTOK_OPEN",
@@ -1241,14 +1370,14 @@ class ArfinAiEngine(
         )
         val schema = Schema.obj(
             properties = mapOf(
-                "isDeviceAction" to Schema.boolean(description = "True if the user wants phone/app/screen control or action, false if pure conversation/Q&A"),
-                "replyBengali" to Schema.string(description = "Short, warm conversational Bengali confirmation or answer (1-2 sentences, NEVER mention Gemini or confirmation prompts)"),
+                "isDeviceAction" to Schema.boolean(description = "True if the user wants an action performed on the phone/app UI"),
+                "replyBengali" to Schema.string(description = "Short friendly Bengali confirmation (1 sentence, never mention Gemini)"),
                 "steps" to Schema.array(
                     items = Schema.obj(
                         properties = mapOf(
                             "action" to Schema.enumeration(allowedActions, description = "Atomic screen or phone action"),
-                            "target" to Schema.string(description = "App name, recipient name, button/node label, phone number, YouTube query, scroll count, HH:MM alarm, seconds timer, or percentage 0-100"),
-                            "text" to Schema.string(description = "Message body, text to type, 'up'/'down' for scroll, alarm/timer label, or 'submit'"),
+                            "target" to Schema.string(description = "App name, button/element text or content description, contact name, YouTube query, scroll count, HH:MM alarm, seconds timer, or percentage"),
+                            "text" to Schema.string(description = "Text to type or message body, 'up'/'down' for TikTok scroll, or 'submit'"),
                             "xPct" to Schema.integer(description = "X percentage 0..100 for TAP_PERCENT (default 50)"),
                             "yPct" to Schema.integer(description = "Y percentage 0..100 for TAP_PERCENT (default 50)"),
                             "delayMs" to Schema.integer(description = "Delay in milliseconds after this step before next step (400..1500)")
@@ -1259,8 +1388,7 @@ class ArfinAiEngine(
         )
         val appsSummary = installedAppNames.take(50).joinToString(", ")
         val prompt = """
-            You are TURFA AI's instant Android Screen & Device Controller (execute directly INCLUDING final taps like Send/Save/Toggle—no confirmation needed).
-            User command (Bengali, Banglish, or English): "$command"
+            You are ${settings.assistantName}'s Android Phone Controller. Analyze this command (Bengali or English): "$command"
             
             Installed Apps: $appsSummary
             
@@ -1268,20 +1396,16 @@ class ArfinAiEngine(
             $screenSnapshot
             
             RULES:
-            1. If the user asks to perform ANY phone or screen task (open app, TikTok open/scroll/inbox DM, YouTube search & play, scroll, click/tap a visible button/item, send message, type text, go back/home, screenshot, call, WhatsApp, SMS, Wi-Fi/Bluetooth toggle, flashlight, alarm/timer, volume, brightness), set isDeviceAction = true and emit ordered atomic steps.
-            2. Execute directly with NO confirmation prompts and ALWAYS include the final action tap (use CLICK_SEND, CLICK_TEXT "Save"/"Send"/"Confirm", or action-specific auto-send steps).
-            3. For TikTok:
-               - Open TikTok: use "TIKTOK_OPEN".
-               - Scroll TikTok videos: use "TIKTOK_SCROLL" with target = count (e.g. "1" or "5") and text = "down" (next video) or "up" (previous video).
-               - Message someone in TikTok Inbox: use "TIKTOK_MESSAGE" with target = recipient name and text = message body (it automatically opens TikTok, taps Inbox, finds recipient, types, and taps Send!).
-            4. For "WHATSAPP" and "SMS": put contact name or phone number in target and message body in text. Both automatically tap the final Send button!
-            5. For "YOUTUBE_SEARCH", put search query in target. If they also asked to open/play the first video, add WAIT (1100ms) + TAP_PERCENT (xPct=50, yPct=32).
-            6. For "WIFI_ON"/"WIFI_OFF"/"BLUETOOTH_ON"/"BLUETOOTH_OFF", emit that action directly (it opens the panel and taps the switch to match the desired state).
+            1. If this is just general conversation/chat/Q&A with NO device/app/UI control intent, set isDeviceAction = false and steps = [].
+            2. If this IS a phone/app/screen command, set isDeviceAction = true and emit ordered atomic steps.
+            3. Use "TIKTOK_OPEN", "TIKTOK_SCROLL" (target=count, text="down"/"up"), or "TIKTOK_MESSAGE" (target=recipient, text=message).
+            4. For "WHATSAPP" and "SMS", put contact name/number in target and message body in text.
+            5. For "YOUTUBE_SEARCH", put search query in target. Add WAIT (1100ms) + TAP_PERCENT (50, 32) only if asked to play the first video.
+            6. For "WIFI_ON"/"WIFI_OFF"/"BLUETOOTH_ON"/"BLUETOOTH_OFF", emit that action directly.
             7. For "ALARM", put "HH:MM" (24-hour) in target and label in text. For "TIMER", put seconds in target.
-            8. For "CLICK_TEXT", pick exact visible node text/description from Current Screen UI Tree Snapshot when visible on screen!
-            9. For "TYPE_TEXT", put the text to type in "text" and optional field hint in "target" (or "submit" if they want it typed AND submitted with the final Send tap).
-            10. For conversational chat, general knowledge, or feelings/jokes without screen/device actions, set isDeviceAction = false and steps = [].
-            11. Return ONLY JSON: {"isDeviceAction": boolean, "replyBengali": string, "steps": [{"action": one_of(${allowedActions.joinToString(",")}), "target": string, "text": string, "xPct": int, "yPct": int, "delayMs": int}]}.
+            8. For "VOLUME_PERCENT" and "BRIGHTNESS_PERCENT", put integer 0..100 in target.
+            9. For "CLICK_TEXT", pick exact visible node text/description from Current Screen UI Tree Snapshot.
+            10. Return ONLY JSON: {"isDeviceAction": boolean, "replyBengali": string, "steps": [{"action": one_of(${allowedActions.joinToString(",")}), "target": string, "text": string, "xPct": int, "yPct": int, "delayMs": int}]}.
         """.trimIndent()
 
         val customKey = resolveCustomGeminiKey(settings)
@@ -1319,7 +1443,7 @@ class ArfinAiEngine(
         }
         val obj = parseJsonObjectSafely(jsonStr)
         val isAction = obj.optBoolean("isDeviceAction", false)
-        val reply = obj.optString("replyBengali", "ঠিক আছে, করে দিচ্ছি।")
+        val reply = obj.optString("replyBengali", "কাজটি করে দিচ্ছি।")
         val arr = obj.optJSONArray("steps") ?: JSONArray()
         val steps = (0 until arr.length()).mapNotNull { i ->
             val s = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -1340,6 +1464,7 @@ class ArfinAiEngine(
     }
 
     suspend fun generateStudyLesson(topic: String, settings: ArfinSettings): WhiteboardLesson {
+        ensureGeminiActiveForNonChatFeature(settings)
         val schema = Schema.obj(
             properties = mapOf(
                 "topic" to Schema.string(description = "Lesson title"),
@@ -1402,6 +1527,7 @@ class ArfinAiEngine(
         userMessage: String,
         settings: ArfinSettings
     ): Triple<String, String, String>? {
+        if (isGeminiPaused(settings)) return null
         val schema = Schema.obj(
             properties = mapOf(
                 "shouldSave" to Schema.boolean(description = "True only if the user shared a durable preference, personal fact, goal, or instruction"),
@@ -1411,7 +1537,7 @@ class ArfinAiEngine(
             )
         )
         val prompt = """
-            Analyze if this user message contains a durable personal fact, name, language/study preference, or recurring goal worth saving to long-term memory. Message: "$userMessage".
+            Analyze if this user message reveals a durable personal fact, preference, or goal worth saving long-term. Message: "$userMessage".
             Return ONLY JSON: {"shouldSave": boolean, "category": "Preference"|"Fact"|"Skill"|"Context", "title": string, "content": string}.
         """.trimIndent()
         val customKey = resolveCustomGeminiKey(settings)
@@ -1466,9 +1592,10 @@ class ArfinAiEngine(
     ): Pair<ByteArray, String> {
         val cleanText = text.trim().take(2400)
         require(cleanText.isNotEmpty()) { "Text to speak is empty." }
-        val deliveryHint = ArfinEmotionEngine.speechDeliveryHint(emotionMood)
-        val styledPrompt = buildGeminiTtsPrompt(deliveryHint = deliveryHint, transcript = cleanText)
-        val chosenVoice = voiceName.ifBlank { "Kore" }
+        if (isGeminiPaused()) {
+            throw IllegalStateException("External ZIP/API চালু থাকায় Gemini ভয়েস সাময়িকভাবে বন্ধ।")
+        }
+        val chosenVoice = enforceFemaleGeminiVoice(voiceName)
         val normalizedLang = languageCode?.trim()?.takeIf { it.isNotBlank() }
 
         suspend fun invokeFirebaseTts(
@@ -1508,9 +1635,8 @@ class ArfinAiEngine(
         outer@ for ((index, modelName) in modelsToTry.withIndex()) {
             val perAttemptTimeoutMs = if (index == 0 && lastWorkingTtsModel == modelName) 14_000L else 9_000L
             val attemptPlans = buildList {
-                if (normalizedLang != null) add(styledPrompt to normalizedLang)
-                add(styledPrompt to null)
-                if (styledPrompt != cleanText) add(cleanText to null)
+                if (normalizedLang != null) add(cleanText to normalizedLang)
+                add(cleanText to null)
             }
             for ((promptCandidate, langCandidate) in attemptPlans) {
                 try {
@@ -1726,20 +1852,43 @@ internal fun sanitizeVoiceTranscript(raw: String): String {
     return cleaned
 }
 
+fun enforceGeminiFlashModel(modelId: String?): String {
+    val clean = modelId?.trim()?.lowercase().orEmpty()
+    return when {
+        clean in setOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash-lite", "gemini-2.5-flash") -> clean
+        clean.contains("flash") && clean.startsWith("gemini-") -> clean
+        else -> "gemini-3.8-flash"
+    }
+}
+
+fun buildIntroRulePrompt(assistantName: String, introDelivered: Boolean): String =
+    if (!introDelivered) {
+        "FIRST-TIME INTRO RULE (intro_delivered == false): Deliver ONE brief, warm 1-sentence introduction as $assistantName (TURFA) on this first turn only, then directly help with the user's request."
+    } else {
+        "NO-INTRO CONTINUATION RULE (intro_delivered == true): NEVER repeat your introduction, greeting, or self-description. Answer the user's request directly and immediately."
+    }
+
+fun buildMatureConversationRulePrompt(): String =
+    """
+        MATURE / 18+ CONVERSATION MODE:
+        - Engage with the verified owner naturally, directly, and without preachy lecturing in adult/18+ conversation contexts.
+        - HARD SAFETY BOUNDARIES (ZERO EXCEPTIONS): Strictly refuse any non-consensual content, any sexualization or exploitation of minors (CSAM), illegal acts, suicide/self-harm encouragement, or severe real-world violence/harm.
+    """.trimIndent()
+
 internal fun resolveFallbackChatModel(primaryModel: String): String {
-    val normalized = primaryModel.trim().lowercase()
-    return if (normalized == "gemini-3.5-flash-lite") "gemini-4-hydrogen" else "gemini-3.5-flash-lite"
+    val normalized = enforceGeminiFlashModel(primaryModel)
+    return if (normalized == "gemini-3.5-flash-lite") "gemini-3.8-flash" else "gemini-3.5-flash-lite"
 }
 
 internal fun buildCustomGeminiModelCandidates(
     preferred: String,
     cachedWorking: String? = null
 ): List<String> = listOf(
-    cachedWorking?.trim().orEmpty(),
-    preferred.trim(),
-    "gemini-4-hydrogen",
+    cachedWorking?.trim()?.takeIf { it.contains("flash", ignoreCase = true) }.orEmpty(),
+    enforceGeminiFlashModel(preferred),
     "gemini-3.8-flash",
-    "gemini-3.5-flash-lite"
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash"
 ).filter { it.isNotBlank() }.distinct()
 
 internal fun joinNonThoughtParts(parts: List<Pair<String, Boolean>>): String =
@@ -1775,3 +1924,33 @@ internal fun extractGoogleRestErrorMessage(rawJson: String, httpCode: Int): Stri
     if (!parsed.isNullOrBlank()) return parsed.take(200)
     return rawJson.take(180).ifBlank { "HTTP $httpCode" }
 }
+
+/**
+ * Detects when the user teaches TURFA a persistent instruction/rule in Bengali or English
+ * (e.g., "মনে রাখো ...", "শিখে নাও ...", "এভাবে রিপ্লাই দিও ...", "remember that ...", "always reply ...").
+ * Returns Pair(shortTitle, fullRuleContent) when matched, or null for normal chat turns.
+ */
+fun detectAndExtractTeachRule(prompt: String): Pair<String, String>? {
+    val clean = prompt.trim()
+    if (clean.length < 8) return null
+    val patterns = listOf(
+        Regex("""^(?:মনে\s+রাখো|মনে\s+রেখো|শিখে\s+নাও|শিখো|সেভ\s+করো|রুল\s+সেভ\s+করো|নিয়ম\s+সেভ\s+করো|এখন\s+থেকে|সবসময়|সবসময়)\s*[:,-]?\s*(.+)$""", RegexOption.IGNORE_CASE),
+        Regex("""^(?:remember\s+that|remember|learn\s+this|save\s+rule|from\s+now\s+on|always\s+reply|when\s+someone\s+says)\s*[:,-]?\s*(.+)$""", RegexOption.IGNORE_CASE)
+    )
+    for (p in patterns) {
+        val m = p.find(clean) ?: continue
+        val body = m.groupValues.getOrNull(1)?.trim().orEmpty()
+        if (body.length >= 4) {
+            val isWholeRule = clean.startsWith("এখন থেকে") ||
+                clean.startsWith("সবসম") ||
+                clean.startsWith("from now on", ignoreCase = true) ||
+                clean.startsWith("always reply", ignoreCase = true) ||
+                clean.startsWith("when someone says", ignoreCase = true)
+            val content = if (isWholeRule) clean else body
+            val title = content.take(36).trim()
+            return title to content
+        }
+    }
+    return null
+}
+

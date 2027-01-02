@@ -53,6 +53,7 @@ import com.example.firebase.authStateFlow
 import com.example.service.ArfinOverlayService
 import com.example.ui.components.ArfinSplashScreen
 import com.example.ui.components.NeumorphicSurface
+import com.example.ui.components.TurfaDynamicIsland
 import com.example.ui.screens.*
 import com.example.ui.theme.ArfinAiTheme
 import com.example.ui.theme.MayaIceBottom
@@ -178,18 +179,8 @@ class MainActivity : ComponentActivity() {
                         animationsEnabled = settings.startupAnimationEnabled,
                         particlesEnabled = settings.particleEffectsEnabled,
                         isOnboardingPending = isOnboardingPending,
-                        shouldShowApiSetup = {
-                            !latestSettings.onboardingCompleted ||
-                                !latestSettings.setupV2Completed ||
-                                !mainViewModel.hasAnySavedVoiceoverApiKey()
-                        },
-                        apiSetupContent = { onApiDone ->
-                            com.example.ui.screens.GenericApiKeySetupScreen(
-                                mainViewModel = mainViewModel,
-                                onDone = onApiDone
-                            )
-                        },
                         onSpeakLine = { line -> mainViewModel.speakText(line) },
+                        onSpeakLineAndWait = { line -> mainViewModel.speakTextAndWait(line) },
                         onPlayWelcomeVoice = { mainViewModel.playStartupWelcomeVoice() },
                         onStartupComplete = { showSplash = false }
                     )
@@ -425,17 +416,57 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    Box(
+                                    Column(
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxHeight(),
-                                        contentAlignment = Alignment.TopCenter
+                                        horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
-                                        NavHost(
-                                            navController = navController,
-                                            startDestination = "home",
-                                            modifier = Modifier.widthIn(max = 920.dp).fillMaxSize()
+                                        val diVoiceState by mainViewModel.voiceState.collectAsStateWithLifecycle()
+                                        val diRmsLevel by mainViewModel.voiceRmsLevel.collectAsStateWithLifecycle()
+                                        val diFallbackRec by mainViewModel.isFallbackRecording.collectAsStateWithLifecycle()
+                                        val diChatState by mainViewModel.chatUiState.collectAsStateWithLifecycle()
+                                        val diActiveTask by mainViewModel.activeTaskLabel.collectAsStateWithLifecycle()
+                                        val diPendingTasks by mainViewModel.pendingTasks.collectAsStateWithLifecycle()
+                                        val diMusicPlaying by mainViewModel.isMusicPlaying.collectAsStateWithLifecycle()
+                                        val diMusicTitle by mainViewModel.activeMusicTitle.collectAsStateWithLifecycle()
+                                        val diHappyTick by mainViewModel.happyPulseTick.collectAsStateWithLifecycle()
+                                        val diCompletedTask by mainViewModel.lastCompletedTaskLabel.collectAsStateWithLifecycle()
+                                        val diRouting by mainViewModel.effectiveApiRouting.collectAsStateWithLifecycle()
+                                        val diOwnerLocked by mainViewModel.sessionOwnerLocked.collectAsStateWithLifecycle()
+
+                                        TurfaDynamicIsland(
+                                            assistantName = settings.assistantName,
+                                            voiceState = diVoiceState,
+                                            voiceRmsLevel = diRmsLevel,
+                                            isFallbackRecording = diFallbackRec,
+                                            chatUiState = diChatState,
+                                            activeTaskLabel = diActiveTask,
+                                            pendingTaskCount = diPendingTasks.size,
+                                            isMusicPlaying = diMusicPlaying,
+                                            activeMusicTitle = diMusicTitle,
+                                            happyPulseTick = diHappyTick,
+                                            lastCompletedTaskLabel = diCompletedTask,
+                                            effectiveRouting = diRouting,
+                                            ownerLocked = diOwnerLocked,
+                                            onTapVoice = { mainViewModel.startVoiceInteraction() },
+                                            onTapChat = { navigateTo("chat") },
+                                            onStopMusic = {
+                                                ArfinRuntimeContainer.getInstance(this@MainActivity).setMusicPlaying(false, "")
+                                            }
+                                        )
+
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth(),
+                                            contentAlignment = Alignment.TopCenter
                                         ) {
+                                            NavHost(
+                                                navController = navController,
+                                                startDestination = "home",
+                                                modifier = Modifier.widthIn(max = 920.dp).fillMaxSize()
+                                            ) {
                                             composable("home") {
                                                 ArfinHomeScreen(
                                                     viewModel = mainViewModel,
@@ -651,6 +682,7 @@ class MainActivity : ComponentActivity() {
                                                     .padding(horizontal = 14.dp, vertical = 10.dp)
                                             )
                                         }
+                                        }
                                     }
                                 }
                             }
@@ -677,8 +709,6 @@ class MainActivity : ComponentActivity() {
             runtime.voiceManager.stopSpeaking()
         }
         val shouldOverlay = !isChangingConfigurations &&
-            !isFinishing &&
-            runCatching { Firebase.auth.currentUser != null }.getOrDefault(false) &&
             Settings.canDrawOverlays(this) &&
             runtime.latestSettings.value.overlayOnExitEnabled
         if (shouldOverlay) {

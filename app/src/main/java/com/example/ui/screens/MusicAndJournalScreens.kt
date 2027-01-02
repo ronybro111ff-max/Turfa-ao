@@ -55,10 +55,13 @@ fun ArfinMusicScreen(
     val toolOut by viewModel.toolOutput.collectAsStateWithLifecycle()
     val isBusy by viewModel.isToolBusy.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val runtime = remember { com.example.core.ArfinRuntimeContainer.getInstance(context) }
 
     // Procedural real-time AudioTrack synthesizer for ambient focus soundscapes
     DisposableEffect(activePreset) {
         val preset = activePreset
+        runtime.setMusicPlaying(preset != null, preset?.label.orEmpty())
         var job: kotlinx.coroutines.Job? = null
         if (preset != null) {
             job = scope.launch(Dispatchers.IO) {
@@ -145,6 +148,7 @@ fun ArfinMusicScreen(
         }
         onDispose {
             job?.cancel()
+            runtime.setMusicPlaying(false, "")
         }
     }
 

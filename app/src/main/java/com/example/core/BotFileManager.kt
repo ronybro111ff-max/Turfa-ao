@@ -26,7 +26,27 @@ data class SavedBotFile(
     val extractedType: ApiSlotType = ApiSlotType.CUSTOM_REST,
     val hasExecutableCode: Boolean = false,
     val sourceArchive: String = ""
-)
+) {
+    fun isExternalApiConfig(): Boolean =
+        !hasExecutableCode &&
+            (extractedUrl.isNotBlank() || extractedKey.isNotBlank()) &&
+            extractedType != ApiSlotType.GEMINI_KEY &&
+            (extractedType != ApiSlotType.CUSTOM_REST || extractedUrl.startsWith("http"))
+
+    fun toActiveExternalSlotDraft(): ApiSlotConfig? {
+        if (!isExternalApiConfig()) return null
+        return ApiSlotConfig(
+            id = "bot_file_$id",
+            displayTitle = "ZIP / File API",
+            name = fileName.substringBeforeLast(".").take(24),
+            type = extractedType,
+            endpointUrl = extractedUrl,
+            apiKey = extractedKey,
+            modelName = extractedModel,
+            sourceBotFileId = id
+        )
+    }
+}
 
 data class BotFileImportResult(
     val files: List<SavedBotFile>,
@@ -277,6 +297,12 @@ class BotFileManager(private val context: Context) {
         refresh()
     }
 
+    fun getActiveFile(): SavedBotFile? {
+        val id = _activeKnowledgeFileId.value
+        if (id.isBlank()) return null
+        return _savedFiles.value.firstOrNull { it.id == id }
+    }
+
     fun getActiveKnowledgeContext(): String {
         val id = _activeKnowledgeFileId.value
         if (id.isBlank()) return ""
@@ -295,7 +321,8 @@ class BotFileManager(private val context: Context) {
             type = file.extractedType,
             endpointUrl = file.extractedUrl,
             apiKey = file.extractedKey,
-            modelName = file.extractedModel
+            modelName = file.extractedModel,
+            sourceBotFileId = file.id
         )
 
     private fun analyzeFile(

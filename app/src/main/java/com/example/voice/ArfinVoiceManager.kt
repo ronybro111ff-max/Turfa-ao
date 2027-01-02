@@ -26,6 +26,7 @@ import com.example.data.local.ArfinSettings
 import com.example.data.local.ClonedVoiceEntity
 import com.example.data.local.VoiceProfileEntity
 import com.example.data.local.displayMayaVoiceName
+import com.example.data.local.enforceFemaleGeminiVoice
 import com.example.data.local.normalizeVoiceEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -123,6 +124,9 @@ class ArfinVoiceManager(
     }
 
     private var autoRearmJob: Job? = null
+    private var inactivitySleepJob: Job? = null
+    private var passiveWakeJob: Job? = null
+    @Volatile private var lastVoiceActivityMs: Long = System.currentTimeMillis()
     private var hfOnResult: ((String, Float) -> Unit)? = null
     private var hfOnError: ((String) -> Unit)? = null
     private var hfOnWavCaptured: ((ByteArray) -> Unit)? = null
@@ -162,6 +166,33 @@ class ArfinVoiceManager(
     private var streamedVoiceName: String = "Kore"
     private var streamedCustomKey: String = ""
 
+    fun markVoiceActivity() {
+        lastVoiceActivityMs = System.currentTimeMillis()
+    }
+
+    private fun startInactivitySleepWatchdog() {
+        inactivitySleepJob?.cancel()
+        inactivitySleepJob = scope.launch {
+            while (_handsFreeEnabled.value) {
+                delay(5_000L)
+                if (!_handsFreeEnabled.value) break
+                val st = _voiceState.value
+                if (st == VoiceState.SLEEPING) {
+                    continue
+                }
+                if (st == VoiceState.SPEAKING || st == VoiceState.PROCESSING) {
+                    lastVoiceActivityMs = System.currentTimeMillis()
+                    continue
+                }
+                val idleMs = System.currentTimeMillis() - lastVoiceActivityMs
+                if (idleMs >= AUTO_SLEEP_INACTIVITY_MS) {
+                    Log.i(TAG, "No voice activity for ${idleMs}ms -> entering sleep mode")
+                    setSleeping()
+                }
+            }
+        }
+    }
+
     fun enableHandsFreeLoop(
         ownerTag: String,
         settings: ArfinSettings,
@@ -177,6 +208,8 @@ class ArfinVoiceManager(
         hfOnError = onError
         hfOnWavCaptured = onWavCaptured
         _handsFreeEnabled.value = true
+        markVoiceActivity()
+        startInactivitySleepWatchdog()
         if (_voiceState.value == VoiceState.IDLE && !_isFallbackRecording.value && !listeningAttemptActive) {
             scheduleHandsFreeRearm(180L)
         }
@@ -188,6 +221,10 @@ class ArfinVoiceManager(
         _handsFreeOwnerTag.value = ""
         autoRearmJob?.cancel()
         autoRearmJob = null
+        inactivitySleepJob?.cancel()
+        inactivitySleepJob = null
+        passiveWakeJob?.cancel()
+        passiveWakeJob = null
         listeningAttemptActive = false
         stopFallbackRecorderOnly()
         runCatching { speechRecognizer?.cancel() }
@@ -246,7 +283,12 @@ class ArfinVoiceManager(
         stopSpeechRmsMonitor()
         onSpeechFinishedCallback = null
         onDone?.invoke()
-        if (_handsFreeEnabled.value && currentSettings.voiceOutputEnabled && currentSettings.autoListening) {
+        if (_voiceState.value != VoiceState.SLEEPING &&
+            _handsFreeEnabled.value &&
+            currentSettings.voiceOutputEnabled &&
+            currentSettings.autoListening
+        ) {
+            markVoiceActivity()
             scheduleHandsFreeRearm(140L)
         }
     }
@@ -302,10 +344,7 @@ class ArfinVoiceManager(
         currentMaya1Key = maya1ApiKey.trim()
         onSpeechFinishedCallback = onDone
 
-        val cleanText = text
-            .replace(Regex("[*`#>]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        val cleanText = sanitizeSpokenTranscript(text)
         if (cleanText.isBlank()) {
             finishPlaybackAndMaybeRearm(onDone)
             return
@@ -500,7 +539,9 @@ class ArfinVoiceManager(
                         val outFile = File(context.cacheDir, "cartesia_tts_${System.currentTimeMillis()}.mp3")
                         engine.synthesizeWithCartesia(
                             apiKey = cartesiaApiKey,
-                            voiceId = settings.cartesiaVoiceId.ifBlank { VoiceCloneEngine.DEFAULT_CARTESIA_VOICE_ID },
+                            voiceId = settings.cartesiaVoiceId.takeIf {
+                                it.isNotBlank() && it != "a0e99841-438c-4a64-b679-ae501e7d6091"
+                            } ?: VoiceCloneEngine.DEFAULT_CARTESIA_VOICE_ID,
                             text = cleanText,
                             languageCode = settings.voiceLanguage,
                             outFile = outFile
@@ -517,7 +558,9 @@ class ArfinVoiceManager(
                         val outFile = File(context.cacheDir, "el_tts_${System.currentTimeMillis()}.mp3")
                         engine.synthesizeWithElevenLabs(
                             apiKey = elevenLabsApiKey,
-                            voiceId = settings.elevenLabsVoiceId.ifBlank { VoiceCloneEngine.DEFAULT_ELEVENLABS_VOICE_ID },
+                            voiceId = settings.elevenLabsVoiceId.takeIf {
+                                it.isNotBlank() && it != "ErXwobaYiN019PkySvjV"
+                            } ?: VoiceCloneEngine.DEFAULT_ELEVENLABS_VOICE_ID,
                             text = cleanText,
                             outFile = outFile,
                             speed = settings.voiceSpeed
@@ -552,7 +595,9 @@ class ArfinVoiceManager(
                             try {
                                 engine.synthesizeWithElevenLabs(
                                     apiKey = candidateKey,
-                                    voiceId = settings.elevenLabsVoiceId.ifBlank { VoiceCloneEngine.DEFAULT_ELEVENLABS_VOICE_ID },
+                                    voiceId = settings.elevenLabsVoiceId.takeIf {
+                                        it.isNotBlank() && it != "ErXwobaYiN019PkySvjV"
+                                    } ?: VoiceCloneEngine.DEFAULT_ELEVENLABS_VOICE_ID,
                                     text = cleanText,
                                     outFile = outFile,
                                     speed = settings.voiceSpeed
@@ -756,15 +801,21 @@ class ArfinVoiceManager(
         onDone: (() -> Unit)?
     ): Boolean {
         val engine = aiEngine ?: return false
-        val useCloneProfile = settings.clonedVoiceEnabled && activeClonedVoice != null
-        val chosenVoice = if (useCloneProfile && activeClonedVoice != null) {
-            activeClonedVoice.recommendedGeminiVoice.ifBlank { settings.geminiVoiceName }
-        } else {
-            settings.geminiVoiceName.ifBlank { "Kore" }
+        if (engine.isGeminiPaused(settings)) {
+            throw IllegalStateException("ZIP/External API চালু থাকায় Gemini ভয়েস বন্ধ আছে — ElevenLabs বা Cartesia ভয়েস কী বসাও।")
         }
+        val activeClone = activeClonedVoice
+        val useCloneProfile = settings.clonedVoiceEnabled && activeClone != null
+        val chosenVoice = enforceFemaleGeminiVoice(
+            if (useCloneProfile && activeClone != null) {
+                activeClone.recommendedGeminiVoice.ifBlank { settings.geminiVoiceName }
+            } else {
+                settings.geminiVoiceName
+            }
+        )
         _voiceState.value = VoiceState.PROCESSING
-        _activeEngineUsed.value = if (useCloneProfile && activeClonedVoice != null) {
-            "Gemini Natural • ${activeClonedVoice.name}$autoSuffix"
+        _activeEngineUsed.value = if (useCloneProfile && activeClone != null) {
+            "Gemini Natural • ${activeClone.name}$autoSuffix"
         } else {
             "Gemini Natural (${displayMayaVoiceName(chosenVoice)})$autoSuffix"
         }
@@ -871,11 +922,13 @@ class ArfinVoiceManager(
                 streamedOnDone = onDone
                 streamedSettings = settings
                 streamedCustomKey = customGeminiApiKey
-                streamedVoiceName = if (settings.clonedVoiceEnabled && activeClonedVoice != null) {
-                    activeClonedVoice.recommendedGeminiVoice.ifBlank { settings.geminiVoiceName }
-                } else {
-                    settings.geminiVoiceName.ifBlank { "Kore" }
-                }
+                streamedVoiceName = enforceFemaleGeminiVoice(
+                    if (settings.clonedVoiceEnabled && activeClonedVoice != null) {
+                        activeClonedVoice.recommendedGeminiVoice.ifBlank { settings.geminiVoiceName }
+                    } else {
+                        settings.geminiVoiceName
+                    }
+                )
                 streamedSessionId
             }
             _activeEngineUsed.value = "Gemini Natural (${displayMayaVoiceName(streamedVoiceName)})"
@@ -904,10 +957,7 @@ class ArfinVoiceManager(
             lastStreamedTtsError = "Gemini Natural Voice ইঞ্জিন পাওয়া যায়নি।"
             return
         }
-        val clean = sentence
-            .replace(Regex("[*`#>]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        val clean = sanitizeSpokenTranscript(sentence)
         if (clean.isBlank()) return
 
         val deferred = scope.async(Dispatchers.IO) {
@@ -1425,6 +1475,9 @@ class ArfinVoiceManager(
                 }
                 delay(48L)
             }
+            if (visualizerLive) {
+                _rmsLevel.value = _rmsLevel.value.coerceAtLeast(0f)
+            }
         }
     }
 
@@ -1532,9 +1585,10 @@ class ArfinVoiceManager(
             return
         }
 
-        // Use high-sensitivity direct MIC capture + Gemini multimodal transcription as the PRIMARY path
-        // so Bengali, Banglish, Hindi, and English speech are ALWAYS caught and sent immediately on every device.
-        if (aiEngine != null || forceAudioRecorderFallback || !SpeechRecognizer.isRecognitionAvailable(context)) {
+        // Use high-sensitivity direct MIC capture + Gemini multimodal transcription when Gemini is active;
+        // if Gemini API is paused by an external ZIP/API override, route via Android SpeechRecognizer instead!
+        val geminiActiveForStt = aiEngine != null && !aiEngine.isGeminiPaused(settings)
+        if ((geminiActiveForStt || forceAudioRecorderFallback || !SpeechRecognizer.isRecognitionAvailable(context))) {
             startVoiceRecordingFallback(
                 settings = settings,
                 onResult = onResult,
@@ -1569,12 +1623,14 @@ class ArfinVoiceManager(
                 }
 
                 override fun onBeginningOfSpeech() {
+                    markVoiceActivity()
                     _voiceState.value = VoiceState.LISTENING
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {
                     val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                     _rmsLevel.value = normalized
+                    if (normalized > 0.35f) markVoiceActivity()
                     rmsSamples.add(rmsdB)
                 }
 
@@ -1614,7 +1670,7 @@ class ArfinVoiceManager(
                         error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                         error == SpeechRecognizer.ERROR_AUDIO ||
                         error in 10..15
-                    if (canFailover && aiEngine != null) {
+                    if (canFailover && aiEngine != null && !aiEngine.isGeminiPaused(settings)) {
                         Log.w(TAG, "SpeechRecognizer error ($error); switching automatically to direct voice capture")
                         runCatching { speechRecognizer?.destroy() }
                         speechRecognizer = null
@@ -1643,6 +1699,7 @@ class ArfinVoiceManager(
                     val avgRms = if (rmsSamples.isNotEmpty()) rmsSamples.average().toFloat() else 0f
                     _voiceState.value = VoiceState.IDLE
                     if (best.isNotBlank()) {
+                        markVoiceActivity()
                         onResult(best, avgRms)
                     } else if (_handsFreeEnabled.value) {
                         scheduleHandsFreeRearm(420L)
@@ -1655,6 +1712,7 @@ class ArfinVoiceManager(
                     val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull().orEmpty()
                     if (partial.isNotBlank()) {
+                        markVoiceActivity()
                         _partialTranscript.value = partial
                     }
                 }
@@ -1669,10 +1727,9 @@ class ArfinVoiceManager(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, settings.voiceLanguage)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            // Ultra-fast end-of-speech detection so TURFA answers immediately (1-3s turn-taking) after the user stops speaking
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 480L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 350L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 250L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1300L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 950L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 600L)
         }
         try {
             _voiceState.value = VoiceState.LISTENING
@@ -1700,7 +1757,7 @@ class ArfinVoiceManager(
         _isFallbackRecording.value = true
         _voiceState.value = VoiceState.LISTENING
         _partialTranscript.value = if (autoStopOnSilence) {
-            "শুনছি... কথা বলো (শেষ হলেই পাঠাবো)"
+            "শুনছি... কথা বলো"
         } else {
             "রেকর্ড হচ্ছে... কথা বলে পাঠাও চাপো"
         }
@@ -1709,9 +1766,9 @@ class ArfinVoiceManager(
             try {
                 val result = pcmCapture.captureUtterance(
                     autoStopOnSilence = autoStopOnSilence,
-                    maxDurationMs = if (autoStopOnSilence) 10_000L else 35_000L,
-                    silenceWaitMs = 6_000L,
-                    endOfSpeechSilenceMs = 520L,
+                    maxDurationMs = if (autoStopOnSilence) 18_000L else 30_000L,
+                    silenceWaitMs = 6_500L,
+                    endOfSpeechSilenceMs = 1_250L,
                     onRmsNormalized = { norm ->
                         if (mySession == recordingSessionId) {
                             _rmsLevel.value = norm
@@ -1719,7 +1776,8 @@ class ArfinVoiceManager(
                     },
                     onSpeechStarted = {
                         if (mySession == recordingSessionId) {
-                            _partialTranscript.value = "শুনছি... কথা শেষ হলেই পাঠাবো"
+                            markVoiceActivity()
+                            _partialTranscript.value = "শুনছি..."
                         }
                     }
                 )
@@ -1814,9 +1872,14 @@ class ArfinVoiceManager(
                 _partialTranscript.value = ""
                 _voiceState.value = VoiceState.IDLE
                 if (transcript.isNotBlank()) {
+                    markVoiceActivity()
                     onRes(transcript, avgRms)
                 } else if (_handsFreeEnabled.value) {
-                    scheduleHandsFreeRearm(320L)
+                    if (SpeechRecognizer.isRecognitionAvailable(context)) {
+                        tryFallbackSpeechRecognizer(onRes, onErr)
+                    } else {
+                        scheduleHandsFreeRearm(320L)
+                    }
                 } else {
                     onErr("কথা পরিষ্কার বোঝা যায়নি — আরেকবার একটু স্পষ্ট করে বলো।")
                 }
@@ -1829,7 +1892,9 @@ class ArfinVoiceManager(
                 }
                 if (e is kotlinx.coroutines.TimeoutCancellationException) {
                     Log.w(TAG, "Audio transcription timed out")
-                    if (_handsFreeEnabled.value) {
+                    if (SpeechRecognizer.isRecognitionAvailable(context)) {
+                        tryFallbackSpeechRecognizer(onRes, onErr)
+                    } else if (_handsFreeEnabled.value) {
                         scheduleHandsFreeRearm(500L)
                     } else {
                         onErr("ইন্টারনেট ধীর ছিল — আরেকবার বলো।")
@@ -1842,12 +1907,100 @@ class ArfinVoiceManager(
                 if (mySession != recordingSessionId) return@launch
                 _partialTranscript.value = ""
                 _voiceState.value = VoiceState.IDLE
-                if (_handsFreeEnabled.value) {
+                if (SpeechRecognizer.isRecognitionAvailable(context)) {
+                    tryFallbackSpeechRecognizer(onRes, onErr)
+                } else if (_handsFreeEnabled.value) {
                     scheduleHandsFreeRearm(900L)
                 } else {
                     onErr("কথা প্রসেস করা যায়নি — ইন্টারনেট চেক করে আবার চেষ্টা করো।")
                 }
             }
+        }
+    }
+
+    private fun tryFallbackSpeechRecognizer(
+        onRes: (String, Float) -> Unit,
+        onErr: (String) -> Unit
+    ) {
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            if (_handsFreeEnabled.value) scheduleHandsFreeRearm(500L)
+            return
+        }
+        val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (recognizer == null) {
+            if (_handsFreeEnabled.value) scheduleHandsFreeRearm(600L)
+            return
+        }
+        runCatching { speechRecognizer?.cancel() }
+        runCatching { speechRecognizer?.destroy() }
+        listeningAttemptActive = true
+        speechRecognizer = recognizer.apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    _voiceState.value = VoiceState.LISTENING
+                }
+                override fun onBeginningOfSpeech() {
+                    markVoiceActivity()
+                    _voiceState.value = VoiceState.LISTENING
+                }
+                override fun onRmsChanged(rmsdB: Float) {
+                    _rmsLevel.value = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                }
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {
+                    _rmsLevel.value = 0f
+                    _voiceState.value = VoiceState.PROCESSING
+                }
+                override fun onError(error: Int) {
+                    if (!listeningAttemptActive) return
+                    listeningAttemptActive = false
+                    _rmsLevel.value = 0f
+                    _voiceState.value = VoiceState.IDLE
+                    if (_handsFreeEnabled.value && _voiceState.value != VoiceState.SLEEPING) {
+                        scheduleHandsFreeRearm(750L)
+                    } else if (!_handsFreeEnabled.value) {
+                        onErr("কথা বোঝা যায়নি — আরেকবার বলো।")
+                    }
+                }
+                override fun onResults(results: Bundle?) {
+                    if (!listeningAttemptActive) return
+                    listeningAttemptActive = false
+                    _rmsLevel.value = 0f
+                    _voiceState.value = VoiceState.IDLE
+                    val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull().orEmpty()
+                    if (best.isNotBlank()) {
+                        markVoiceActivity()
+                        onRes(best, 0f)
+                    } else if (_handsFreeEnabled.value) {
+                        scheduleHandsFreeRearm(420L)
+                    }
+                }
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull().orEmpty()
+                    if (p.isNotBlank()) {
+                        markVoiceActivity()
+                        _partialTranscript.value = p
+                    }
+                }
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentSettings.voiceLanguage)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, currentSettings.voiceLanguage)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        runCatching {
+            _voiceState.value = VoiceState.LISTENING
+            speechRecognizer?.startListening(intent)
+        }.onFailure {
+            listeningAttemptActive = false
+            _voiceState.value = VoiceState.IDLE
+            if (_handsFreeEnabled.value) scheduleHandsFreeRearm(800L)
         }
     }
 
@@ -1891,28 +2044,151 @@ class ArfinVoiceManager(
     }
 
     fun setSleeping() {
+        autoRearmJob?.cancel()
+        autoRearmJob = null
+        listeningAttemptActive = false
         stopFallbackRecorderOnly()
-        runCatching { speechRecognizer?.stopListening() }
+        runCatching { speechRecognizer?.cancel() }
         stopSpeaking()
+        _rmsLevel.value = 0f
+        _partialTranscript.value = ""
         _voiceState.value = VoiceState.SLEEPING
+        startPassiveWakeWordListening()
     }
 
-    fun wakeUp() {
-        if (_voiceState.value == VoiceState.SLEEPING) {
+    fun wakeUp(speakGreeting: Boolean = false) {
+        passiveWakeJob?.cancel()
+        passiveWakeJob = null
+        markVoiceActivity()
+        val wasSleeping = _voiceState.value == VoiceState.SLEEPING
+        if (wasSleeping) {
+            runCatching { speechRecognizer?.cancel() }
             _voiceState.value = VoiceState.IDLE
+        }
+        if (speakGreeting && wasSleeping) {
+            speak(
+                text = "হ্যাঁ বলো, আমি শুনছি!",
+                settings = currentSettings,
+                activeClonedVoice = currentClonedVoice,
+                elevenLabsApiKey = currentElevenLabsKey,
+                customGeminiApiKey = currentCustomGeminiKey,
+                maya1ApiKey = currentMaya1Key,
+                cartesiaApiKey = currentCartesiaKey,
+                elevenLabsBackupApiKey = currentElevenLabsBackupKey,
+                elevenLabsExtraKeys = currentElevenLabsExtraKeys
+            )
+        } else if (wasSleeping && _handsFreeEnabled.value) {
+            scheduleHandsFreeRearm(180L)
+        }
+    }
+
+    private fun startPassiveWakeWordListening() {
+        passiveWakeJob?.cancel()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+        passiveWakeJob = scope.launch {
+            while (_voiceState.value == VoiceState.SLEEPING) {
+                if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+                    delay(2_000L)
+                    continue
+                }
+                val detected = kotlinx.coroutines.suspendCancellableCoroutine<String?> { cont ->
+                    val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+                    if (recognizer == null) {
+                        if (cont.isActive) cont.resume(null) {}
+                        return@suspendCancellableCoroutine
+                    }
+                    runCatching { speechRecognizer?.destroy() }
+                    speechRecognizer = recognizer
+                    var resumed = false
+                    fun finish(text: String?) {
+                        if (!resumed) {
+                            resumed = true
+                            runCatching { recognizer.destroy() }
+                            if (speechRecognizer === recognizer) speechRecognizer = null
+                            if (cont.isActive) cont.resume(text) {}
+                        }
+                    }
+                    recognizer.setRecognitionListener(object : RecognitionListener {
+                        override fun onReadyForSpeech(params: Bundle?) {}
+                        override fun onBeginningOfSpeech() {}
+                        override fun onRmsChanged(rmsdB: Float) {}
+                        override fun onBufferReceived(buffer: ByteArray?) {}
+                        override fun onEndOfSpeech() {}
+                        override fun onError(error: Int) = finish(null)
+                        override fun onResults(results: Bundle?) {
+                            val best = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                ?.joinToString(" ").orEmpty()
+                            finish(best.takeIf { it.isNotBlank() })
+                        }
+                        override fun onPartialResults(partialResults: Bundle?) {
+                            val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                ?.joinToString(" ").orEmpty()
+                            if (matchesWakeWord(p, currentSettings.wakeWord)) {
+                                finish(p)
+                            }
+                        }
+                        override fun onEvent(eventType: Int, params: Bundle?) {}
+                    })
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentSettings.voiceLanguage)
+                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                    }
+                    cont.invokeOnCancellation {
+                        runCatching { recognizer.cancel() }
+                        runCatching { recognizer.destroy() }
+                    }
+                    runCatching { recognizer.startListening(intent) }.onFailure { finish(null) }
+                }
+                if (_voiceState.value != VoiceState.SLEEPING) break
+                if (!detected.isNullOrBlank() && matchesWakeWord(detected, currentSettings.wakeWord)) {
+                    wakeUp(speakGreeting = true)
+                    break
+                }
+                delay(650L)
+            }
         }
     }
 
     fun matchesWakeWord(transcript: String, wakeWord: String): Boolean {
         val norm = transcript.lowercase().trim()
+        if (norm.isBlank()) return false
         val target = wakeWord.lowercase().trim()
-        return target.isNotBlank() && (norm.contains(target) || norm.contains("hey arfin") || norm.contains("arfin"))
+        val aliases = listOf(
+            "হেই তুরফা",
+            "হে তুরফা",
+            "হাই তুরফা",
+            "হ্যালো তুরফা",
+            "তুরফা",
+            "hey turfa",
+            "hi turfa",
+            "hello turfa",
+            "hey torfa",
+            "turfa",
+            "hey arfin",
+            "arfin"
+        )
+        return (target.isNotBlank() && norm.contains(target)) || aliases.any { norm.contains(it) }
     }
 
     fun matchesSleepCommand(transcript: String, sleepCmd: String): Boolean {
         val norm = transcript.lowercase().trim()
         val target = sleepCmd.lowercase().trim()
-        return target.isNotBlank() && (norm.contains(target) || norm.contains("goodnight arfin") || norm.contains("go to sleep arfin"))
+        return target.isNotBlank() && (
+            norm.contains(target) ||
+                norm.contains("goodnight turfa") ||
+                norm.contains("goodnight arfin") ||
+                norm.contains("go to sleep") ||
+                norm.contains("ঘুমাও") ||
+                norm.contains("স্লিপ মোড")
+            )
+    }
+
+    companion object {
+        const val AUTO_SLEEP_INACTIVITY_MS: Long = 180_000L
     }
 
     suspend fun recordSpeakerWav(
@@ -1961,6 +2237,18 @@ class ArfinVoiceManager(
         speechRecognizer?.destroy()
         speechRecognizer = null
     }
+}
+
+internal fun sanitizeSpokenTranscript(raw: String): String {
+    return raw
+        .replace(Regex("(?is)synthesize natural,\\s*human-sounding speech.*?transcript\\s*:?"), " ")
+        .replace(Regex("(?is)###?\\s*director'?s notes.*?(?=(####\\s*transcript|$))"), " ")
+        .replace(Regex("(?i)####?\\s*transcript\\s*:?"), " ")
+        .replace(Regex("(?i)\\b(human[- ]sounding( speech)?|human text)\\b"), " ")
+        .replace("হিউম্যান টেক্সট", " ")
+        .replace(Regex("[*`#>]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
 }
 
 internal fun computeSpeechStartThreshold(noiseFloorAmp: Int): Int {

@@ -26,7 +26,8 @@ data class ApiSlotConfig(
     val type: ApiSlotType = ApiSlotType.GEMINI_KEY,
     val endpointUrl: String = "",
     val apiKey: String = "",
-    val modelName: String = ""
+    val modelName: String = "",
+    val sourceBotFileId: String = ""
 ) {
     fun isConfigured(): Boolean = when (type) {
         ApiSlotType.GEMINI_KEY -> apiKey.isNotBlank()
@@ -34,6 +35,8 @@ data class ApiSlotConfig(
         ApiSlotType.GROK_API -> apiKey.isNotBlank()
         ApiSlotType.CUSTOM_REST -> endpointUrl.trim().startsWith("http")
     }
+
+    fun isExternalNonGemini(): Boolean = isConfigured() && type != ApiSlotType.GEMINI_KEY
 
     fun effectiveEndpoint(): String = when (type) {
         ApiSlotType.OPENAI_COMPAT -> endpointUrl.trim().ifBlank { "https://api.openai.com/v1" }
@@ -48,6 +51,68 @@ data class ApiSlotConfig(
     }
 
     fun effectiveLabel(): String = name.trim().ifBlank { type.label }
+}
+
+data class EffectiveApiRouting(
+    val externalOverrideSlot: ApiSlotConfig? = null,
+    val customGeminiSlot: ApiSlotConfig? = null,
+    val customGeminiKey: String = "",
+    val isGeminiPaused: Boolean = false,
+    val hasValidGeminiConfig: Boolean = false,
+    val statusLabel: String = "Gemini Flash সক্রিয়"
+)
+
+fun evaluateApiRouting(
+    activeSlotId: String,
+    configuredSlots: List<ApiSlotConfig>,
+    activeBotFile: SavedBotFile?,
+    customGeminiKey: String,
+    firebaseReady: Boolean,
+    savedFileIds: Set<String>? = null
+): EffectiveApiRouting {
+    val cleanGeminiKey = customGeminiKey.trim()
+    val rawSelectedSlot = configuredSlots.firstOrNull { it.id == activeSlotId && it.isConfigured() }
+    val selectedSlotStillValid = rawSelectedSlot?.takeIf { slot ->
+        slot.sourceBotFileId.isBlank() || savedFileIds == null || slot.sourceBotFileId in savedFileIds
+    }
+
+    if (selectedSlotStillValid != null && selectedSlotStillValid.isExternalNonGemini()) {
+        return EffectiveApiRouting(
+            externalOverrideSlot = selectedSlotStillValid,
+            customGeminiKey = cleanGeminiKey,
+            isGeminiPaused = true,
+            hasValidGeminiConfig = cleanGeminiKey.isNotBlank() || firebaseReady,
+            statusLabel = "${selectedSlotStillValid.effectiveLabel()} চালু • Gemini বন্ধ"
+        )
+    }
+
+    val activeExternalBotSlot = activeBotFile?.toActiveExternalSlotDraft()?.takeIf { it.isExternalNonGemini() }
+    if (activeExternalBotSlot != null) {
+        return EffectiveApiRouting(
+            externalOverrideSlot = activeExternalBotSlot,
+            customGeminiKey = cleanGeminiKey,
+            isGeminiPaused = true,
+            hasValidGeminiConfig = cleanGeminiKey.isNotBlank() || firebaseReady,
+            statusLabel = "${activeExternalBotSlot.effectiveLabel()} ফাইল চালু • Gemini বন্ধ"
+        )
+    }
+
+    val geminiSlot = selectedSlotStillValid?.takeIf { it.type == ApiSlotType.GEMINI_KEY }
+    val hasGemini = geminiSlot != null || cleanGeminiKey.isNotBlank() || firebaseReady
+    val activeGeminiLabel = when {
+        geminiSlot != null -> "${geminiSlot.effectiveLabel()} সক্রিয়"
+        cleanGeminiKey.isNotBlank() -> "Gemini Flash (Custom Key) সক্রিয়"
+        firebaseReady -> "Gemini Flash সক্রিয়"
+        else -> "Gemini API Key প্রয়োজন"
+    }
+    return EffectiveApiRouting(
+        externalOverrideSlot = null,
+        customGeminiSlot = geminiSlot,
+        customGeminiKey = cleanGeminiKey,
+        isGeminiPaused = false,
+        hasValidGeminiConfig = hasGemini,
+        statusLabel = activeGeminiLabel
+    )
 }
 
 /**
@@ -88,7 +153,8 @@ class ApiSlotManager(private val credentialStore: SecureCredentialStore) {
                 type = ApiSlotType.fromStored(obj.optString("type", ApiSlotType.GEMINI_KEY.name)),
                 endpointUrl = obj.optString("endpointUrl", ""),
                 apiKey = obj.optString("apiKey", ""),
-                modelName = obj.optString("modelName", "")
+                modelName = obj.optString("modelName", ""),
+                sourceBotFileId = obj.optString("sourceBotFileId", "")
             )
         } catch (_: Exception) {
             ApiSlotConfig(id = slotId, displayTitle = defaultTitle)
@@ -105,6 +171,7 @@ class ApiSlotManager(private val credentialStore: SecureCredentialStore) {
             put("endpointUrl", safeUrl)
             put("apiKey", slot.apiKey.trim())
             put("modelName", slot.modelName.trim())
+            put("sourceBotFileId", slot.sourceBotFileId.trim())
         }.toString()
         val ok = credentialStore.putSecret(storageKey(slot.id), payload)
         if (ok) _slots.value = loadAllSlots()
@@ -114,6 +181,21 @@ class ApiSlotManager(private val credentialStore: SecureCredentialStore) {
     fun clearSlot(slotId: String) {
         credentialStore.putSecret(storageKey(slotId), "")
         _slots.value = loadAllSlots()
+    }
+
+    fun clearSlotsForSourceFile(fileId: String): List<String> {
+        if (fileId.isBlank()) return emptyList()
+        val clearedIds = mutableListOf<String>()
+        loadAllSlots().forEach { slot ->
+            if (slot.sourceBotFileId == fileId) {
+                credentialStore.putSecret(storageKey(slot.id), "")
+                clearedIds.add(slot.id)
+            }
+        }
+        if (clearedIds.isNotEmpty()) {
+            _slots.value = loadAllSlots()
+        }
+        return clearedIds
     }
 
     private fun storageKey(slotId: String): String = "custom_api_slot_cfg_$slotId"

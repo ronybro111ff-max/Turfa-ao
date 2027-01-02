@@ -19,21 +19,25 @@ class ArfinScreenActionEngine(
         "খোলো", "খুলে", "খুল", "ওপেন", "open", "launch",
         "ক্লিক", "ট্যাপ", "চাপো", "চাপ", "click", "tap", "press",
         "টাইপ", "লিখো", "লিখে", "type", "write",
-        "সার্চ", "খুঁজো", "খোঁজ", "খোজ", "search",
+        "সার্চ", "খুঁজো", "খোঁজ", "search",
         "স্ক্রল", "scroll", "swipe", "সোয়াইপ", "সোয়াইপ",
         "পরের ভিডিও", "আগের ভিডিও", "next video", "previous video",
         "ব্যাক", "হোম", "হোমে", "রিসেন্ট", "back", "home", "recents",
         "স্ক্রিনশট", "screenshot", "নোটিফিকেশন", "notification",
-        "ভলিউম", "সাউন্ড", "volume", "ব্রাইটনেস", "আলো", "brightness",
+        "ভলিউম", "সাউন্ড", "volume", "sound",
+        "ব্রাইটনেস", "আলো", "brightness",
         "ফ্ল্যাশ", "টর্চ", "flashlight", "torch",
-        "কল করো", "ফোন করো", "call ", "ডায়াল", "dial",
+        "কল", "ফোন করো", "call", "ডায়াল", "dial",
         "হোয়াটসঅ্যাপ", "হোয়াটসঅ্যাপ", "whatsapp",
+        "মেসেঞ্জার", "messenger", "ইনস্টাগ্রাম", "instagram", "টেলিগ্রাম", "telegram",
+        "ফেসবুক", "facebook", "ইমো", "imo", "ডিসকর্ড", "discord", "ভাইবার", "viber",
+        "ইমেইল", "email", "জিমেইল", "gmail", "এখানে লেখো", "লিখে পাঠাও",
         "টিকটক", "tiktok", "ইনবক্স", "inbox", "ডিএম", "dm ",
         "ওয়াইফাই", "ওয়াইফাই", "wifi", "wi-fi", "ব্লুটুথ", "bluetooth",
         "মোবাইল ডাটা", "mobile data", "ইন্টারনেট", "internet",
         "এসএমএস", "sms", "মেসেজ", "message", "পাঠাও", "পাঠিয়ে", "পাঠিয়ে", "সেন্ড", "send",
         "অ্যালার্ম", "alarm", "টাইমার", "timer",
-        "ইউটিউব", "youtube", "চালাও", "প্লে", "play", "বন্ধ করো"
+        "ইউটিউব", "youtube", "চালাও", "প্লে", "play"
     )
 
     private val multiStepHints = listOf(
@@ -54,7 +58,8 @@ class ArfinScreenActionEngine(
         val cmd = rawCommand.trim()
         if (cmd.isBlank()) return false to ""
 
-        // 1. Dedicated closed-loop handlers for TikTok Inbox DM, TikTok Scroll, and Wi-Fi/Bluetooth toggles
+        // 1. Dedicated closed-loop handlers for direct typing, cross-platform messaging, TikTok Inbox DM, TikTok Scroll, and Wi-Fi/Bluetooth toggles
+        tryDirectTypeOrCrossPlatformMessage(cmd, onStepProgress)?.let { return true to it }
         tryTikTokInboxMessage(cmd, onStepProgress)?.let { return true to it }
         tryTikTokScrollOrOpen(cmd, onStepProgress)?.let { return true to it }
         tryWifiOrBluetoothToggle(cmd, onStepProgress)?.let { return true to it }
@@ -109,13 +114,13 @@ class ArfinScreenActionEngine(
                     val (reCompleted, reFailed, _) = executePlanLoop(rePlan.steps, onStepProgress)
                     if (reCompleted != null) return true to reCompleted
                     if (reFailed == null) return true to rePlan.replyBengali
-                    return true to "${rePlan.replyBengali} (তবে \"${reFailed.target.ifBlank { reFailed.action }}\" স্টেপটি স্ক্রিনে খুঁজে পাওয়া যায়নি।)"
+                    return true to "${rePlan.replyBengali} (\"${reFailed.target.ifBlank { reFailed.action }}\" অপশনটি স্ক্রিনে পাওয়া যায়নি।)"
                 }
             }
 
             val finalReply = when {
                 needsAccessibilityHint -> "${plan.replyBengali} (ফাইনাল ট্যাপ ও অটো-কন্ট্রোলের জন্য ফোনের Accessibility সেটিংসে TURFA চালু করে দাও।)"
-                failedStep != null -> "${plan.replyBengali} (তবে \"${failedStep.target.ifBlank { failedStep.action }}\" স্টেপটি সম্পন্ন করা যায়নি।)"
+                failedStep != null -> "${plan.replyBengali} (\"${failedStep.target.ifBlank { failedStep.action }}\" স্টেপটি সম্পন্ন করা যায়নি।)"
                 else -> plan.replyBengali
             }
             true to finalReply
@@ -178,6 +183,103 @@ class ArfinScreenActionEngine(
             ?: Regex("""\b(\d+)\b""").find(normalized)?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: 1
         return count.coerceIn(1, 20)
+    }
+
+    private suspend fun tryDirectTypeOrCrossPlatformMessage(
+        cmd: String,
+        onStepProgress: (String) -> Unit
+    ): String? {
+        val trimmed = cmd.trim()
+        val lower = trimmed.lowercase()
+
+        // A. Direct typing into whatever input box is currently open on screen
+        val sendDirectRegex = Regex("""^(?:এখানে\s+)?(?:লিখে\s+পাঠাও|টাইপ\s+করে\s+পাঠাও|type\s+and\s+send)\s+(.+)$""", RegexOption.IGNORE_CASE)
+        sendDirectRegex.find(trimmed)?.let { m ->
+            val text = m.groupValues[1].trim().trim('"', '\'', '“', '”')
+            if (text.isBlank()) return null
+            val acc = ArfinAccessibilityService.instance
+                ?: return "স্ক্রিনে সরাসরি টাইপ করে পাঠানোর জন্য ফোনের Accessibility সেটিংসে TURFA চালু করে দাও।"
+            onStepProgress("টাইপ করে পাঠানো হচ্ছে...")
+            val (typed, sent) = acc.typeTextAndSubmit(text)
+            return when {
+                typed && sent -> "ঠিক হয়ে গেছে! \"$text\" লিখে পাঠিয়ে দিয়েছি।"
+                typed -> "\"$text\" লিখে দিয়েছি — Send বাটনে ট্যাপ করো।"
+                else -> "স্ক্রিনে কোনো লেখার বক্স পাওয়া যায়নি।"
+            }
+        }
+
+        val typeDirectRegex = Regex("""^(?:এখানে\s+)?(?:টাইপ\s+করো|লিখো|লেখো|type|write\s+here)\s+(.+)$""", RegexOption.IGNORE_CASE)
+        val hasPlatformMention = listOf(
+            "মেসেঞ্জার", "messenger", "ইনস্টাগ্রাম", "instagram", "টেলিগ্রাম", "telegram",
+            "হোয়াটসঅ্যাপ", "হোয়াটসঅ্যাপ", "whatsapp", "টিকটক", "tiktok", "ডিসকর্ড", "discord",
+            "ইমো", "imo", "ভাইবার", "viber", "ফেসবুক", "facebook", "ইমেইল", "email", "জিমেইল", "gmail", "sms", "এসএমএস"
+        ).any { it in lower }
+        if (!hasPlatformMention) {
+            typeDirectRegex.find(trimmed)?.let { m ->
+                val text = m.groupValues[1].trim().trim('"', '\'', '“', '”')
+                val acc = ArfinAccessibilityService.instance ?: return null
+                if (text.isNotBlank() && !lower.contains("কোড") && !lower.contains("code") && !lower.contains("কবিতা") && !lower.contains("গল্প")) {
+                    onStepProgress("স্ক্রিনে টাইপ করা হচ্ছে...")
+                    val ok = acc.typeTextSmart(text, submitAction = false)
+                    if (ok) return "ঠিক হয়ে গেছে! \"$text\" লিখে দিয়েছি।"
+                }
+            }
+        }
+
+        // B. Cross-platform messaging (Messenger, Instagram, Telegram, Facebook, Discord, IMO, Viber)
+        val platforms = listOf(
+            Triple("মেসেঞ্জার", "messenger", "Messenger"),
+            Triple("ইনস্টাগ্রাম", "instagram", "Instagram"),
+            Triple("টেলিগ্রাম", "telegram", "Telegram"),
+            Triple("ফেসবুক", "facebook", "Facebook"),
+            Triple("ডিসকর্ড", "discord", "Discord"),
+            Triple("ইমো", "imo", "imo"),
+            Triple("ভাইবার", "viber", "Viber")
+        )
+        val matchedPlatform = platforms.firstOrNull { (bn, en, _) -> bn in lower || en in lower } ?: return null
+        val mentionsSend = listOf("মেসেজ", "ম্যাসেজ", "message", "msg", "dm", "ডিএম", "পাঠা", "send", "দাও", "লেখো", "লিখো").any { it in lower }
+        if (!mentionsSend) return null
+
+        val patterns = listOf(
+            Regex("""(?:মেসেঞ্জারে|মেসেঞ্জার|messenger\s*e?|ইনস্টাগ্রামে|ইনস্টাগ্রাম|instagram\s*e?|টেলিগ্রামে|টেলিগ্রাম|telegram\s*e?|ফেসবুকে|ফেসবুক|facebook\s*e?|ডিসকর্ডে|ডিসকর্ড|discord\s*e?|ইমোতে|ইমো|imo\s*e?|ভাইবারে|ভাইবার|viber\s*e?)\s+([^\s,]+(?:\s+[^\s,]+)?)\s*(?:কে|ke)\s+(.+?)\s*(?:মেসেজ|ম্যাসেজ|message|msg)?\s*(?:দাও|পাঠাও|পাঠা|সেন্ড করো|send করো|লেখো|লিখে পাঠাও|dao|pathao)\s*$""", RegexOption.IGNORE_CASE),
+            Regex("""(?:message|dm|send)\s+(?:on\s+)?(?:messenger|instagram|telegram|facebook|discord|imo|viber)\s+(?:to\s+)?([a-zA-Z0-9._-]+(?:\s+[a-zA-Z0-9._-]+)?)\s+(?:saying|text|that|:)\s+(.+)$""", RegexOption.IGNORE_CASE)
+        )
+        val match = patterns.firstNotNullOfOrNull { it.find(trimmed) } ?: return null
+        val recipient = match.groupValues.getOrNull(1)?.trim()?.removeSuffix("কে")?.removeSuffix("ke")?.trim().orEmpty()
+        val message = match.groupValues.getOrNull(2)?.trim()?.trim('"', '\'', '“', '”').orEmpty()
+        if (recipient.isBlank() || message.isBlank()) return null
+
+        val appName = matchedPlatform.third
+        onStepProgress("$appName খোলা হচ্ছে...")
+        val launched = phoneControl.launchAppByNameOrPackage(appName)
+        if (!launched) {
+            return "ফোনে $appName অ্যাপটি পাওয়া যায়নি।"
+        }
+        val acc = ArfinAccessibilityService.instance
+            ?: return "$appName খুলে দিয়েছি। \"$recipient\"-কে অটো-মেসেজ পাঠানোর জন্য ফোনের Accessibility সেটিংসে TURFA চালু করে দাও।"
+
+        delay(1200L)
+        onStepProgress("$appName-এ \"$recipient\" খোঁজা হচ্ছে...")
+        var chatOpened = acc.clickByTextOrDesc(recipient)
+        if (!chatOpened) {
+            if (acc.clickByTextOrDesc("search") || acc.clickByTextOrDesc("খোঁজ")) {
+                delay(550L)
+                acc.typeTextSmart(recipient, targetHint = "search", submitAction = true)
+                delay(1100L)
+                chatOpened = acc.clickByTextOrDesc(recipient)
+            }
+        }
+        if (!chatOpened) {
+            return "$appName খুলে দিয়েছি, কিন্তু \"$recipient\" চ্যাটটি খুঁজে পাওয়া যায়নি — চ্যাটটি খুলে \"লিখে পাঠাও $message\" বলো।"
+        }
+        delay(800L)
+        onStepProgress("মেসেজ টাইপ ও সেন্ড করা হচ্ছে...")
+        val (typed, sent) = acc.typeTextAndSubmit(message)
+        return when {
+            typed && sent -> "ঠিক হয়ে গেছে! $appName-এ \"$recipient\"-কে \"$message\" পাঠিয়ে দিয়েছি।"
+            typed -> "$appName-এ \"$recipient\"-কে \"$message\" লিখে দিয়েছি — ফাইনাল Send বাটনে ট্যাপ করো।"
+            else -> "$appName-এ \"$recipient\" চ্যাট খুলেছি — মেসেজ বক্সে ট্যাপ করে আবার বলো।"
+        }
     }
 
     private suspend fun tryTikTokInboxMessage(
@@ -488,34 +590,38 @@ class ArfinScreenActionEngine(
         cmd: String,
         onStepProgress: (String) -> Unit
     ): String? {
-        val lower = cmd.lowercase().trim()
+        val lower = normalizeDigits(cmd.lowercase().trim())
 
+        // 1. Flashlight
         if (lower.contains("flashlight on") || lower.contains("torch on") ||
-            lower.contains("টর্চ অন") || lower.contains("ফ্ল্যাশলাইট অন") || lower.contains("লাইট জ্বালাও") || lower.contains("টর্চ জ্বালাও")
+            lower.contains("টর্চ অন") || lower.contains("ফ্ল্যাশলাইট অন") ||
+            lower.contains("লাইট জ্বালাও") || lower.contains("টর্চ জ্বালাও")
         ) {
             val res = phoneControl.toggleFlashlight(true)
-            onStepProgress("ফ্ল্যাশলাইট অন")
-            return if (res.isSuccess) "ফ্ল্যাশলাইট অন করে দিয়েছি।" else "ফ্ল্যাশলাইট অন করা যায়নি: ${res.exceptionOrNull()?.message}"
+            onStepProgress("Flashlight On")
+            return if (res.isSuccess) "ফ্ল্যাশলাইট চালু করে দিয়েছি।" else "ফ্ল্যাশলাইট চালু করা যায়নি: ${res.exceptionOrNull()?.message}"
         }
 
         if (lower.contains("flashlight off") || lower.contains("torch off") ||
-            lower.contains("টর্চ অফ") || lower.contains("ফ্ল্যাশলাইট অফ") || lower.contains("লাইট বন্ধ") || lower.contains("টর্চ বন্ধ")
+            lower.contains("টর্চ অফ") || lower.contains("ফ্ল্যাশলাইট অফ") ||
+            lower.contains("লাইট বন্ধ") || lower.contains("টর্চ বন্ধ")
         ) {
             val res = phoneControl.toggleFlashlight(false)
-            onStepProgress("ফ্ল্যাশলাইট অফ")
+            onStepProgress("Flashlight Off")
             return if (res.isSuccess) "ফ্ল্যাশলাইট বন্ধ করে দিয়েছি।" else "ফ্ল্যাশলাইট বন্ধ করা যায়নি।"
         }
 
+        // 2. Navigation & Screenshot
         if (lower in listOf("back", "go back", "ব্যাক", "ব্যাক যাও", "পিছনে যাও", "আগের পেজে যাও")) {
             val ok = ArfinAccessibilityService.instance?.navigateBack() == true
             onStepProgress("Back")
-            return if (ok) "পিছনে ফিরেছি।" else "স্ক্রিন ব্যাক করতে Accessibility চালু করে দাও।"
+            return if (ok) "পিছনের স্ক্রিনে ফিরে এসেছি।" else "ব্যাক করার জন্য Accessibility সেটিংসে TURFA চালু করে দাও।"
         }
 
         if (lower in listOf("home", "go home", "হোম", "হোমে যাও", "হোম স্ক্রিন")) {
             val ok = ArfinAccessibilityService.instance?.navigateHome() == true
             onStepProgress("Home")
-            return if (ok) "হোম স্ক্রিনে চলে এসেছি।" else "হোমে যেতে Accessibility চালু করে দাও।"
+            return if (ok) "হোম স্ক্রিনে ফিরে এসেছি।" else "হোমে যেতে Accessibility সেটিংসে TURFA চালু করে দাও।"
         }
 
         if (lower in listOf("scroll down", "নিচে নামো", "নিচে স্ক্রল করো", "স্ক্রল ডাউন", "নিচে যাও")) {
@@ -523,7 +629,7 @@ class ArfinScreenActionEngine(
             val isTikTok = acc?.getActivePackageName() in phoneControl.tikTokPackages
             val ok = if (isTikTok) acc?.performTikTokSwipe(next = true) == true else acc?.performScrollDown() == true
             onStepProgress("Scroll Down")
-            return if (ok) "নিচে স্ক্রল করেছি।" else "স্ক্রল করতে Accessibility চালু করে দাও।"
+            return if (ok) "নিচে স্ক্রল করেছি।" else "স্ক্রল করতে Accessibility সেটিংসে TURFA চালু করে দাও।"
         }
 
         if (lower in listOf("scroll up", "উপরে ওঠো", "উপরে স্ক্রল করো", "স্ক্রল আপ", "উপরে যাও")) {
@@ -531,35 +637,63 @@ class ArfinScreenActionEngine(
             val isTikTok = acc?.getActivePackageName() in phoneControl.tikTokPackages
             val ok = if (isTikTok) acc?.performTikTokSwipe(next = false) == true else acc?.performScrollUp() == true
             onStepProgress("Scroll Up")
-            return if (ok) "উপরে স্ক্রল করেছি।" else "স্ক্রল করতে Accessibility চালু করে দাও।"
+            return if (ok) "উপরে স্ক্রল করেছি।" else "স্ক্রল করতে Accessibility সেটিংসে TURFA চালু করে দাও।"
         }
 
         if (lower.contains("screenshot") || lower.contains("স্ক্রিনশট")) {
             val ok = ArfinAccessibilityService.instance?.takeSystemScreenshot() == true
             onStepProgress("Screenshot")
-            return if (ok) "স্ক্রিনশট নিয়েছি।" else "স্ক্রিনশট নিতে Accessibility চালু করে দাও।"
+            return if (ok) "স্ক্রিনশট নিয়ে নিয়েছি।" else "স্ক্রিনশট নিতে Accessibility সেটিংসে TURFA চালু করে দাও।"
         }
 
-        if (lower == "volume up" || lower == "ভলিউম বাড়াও" || lower == "ভলিউম বাড়াও" || lower == "সাউন্ড বাড়াও") {
-            val next = (phoneControl.getMediaVolumePercent() + 20).coerceAtMost(100)
-            phoneControl.setMediaVolumePercent(next)
-            onStepProgress("Volume $next%")
-            return "মিডিয়া ভলিউম $next% করেছি।"
+        // 3. Volume & Brightness
+        if ("volume" in lower || "ভলিউম" in lower || "সাউন্ড" in lower) {
+            val pctMatch = Regex("""\b(\d{1,3})\b""").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            when {
+                pctMatch != null -> {
+                    val target = pctMatch.coerceIn(0, 100)
+                    phoneControl.setMediaVolumePercent(target)
+                    onStepProgress("Volume $target%")
+                    return "ভলিউম $target% করে দিয়েছি।"
+                }
+                "up" in lower || "বাড়াও" in lower || "বাড়াও" in lower || "বেশি" in lower -> {
+                    val target = (phoneControl.getMediaVolumePercent() + 20).coerceAtMost(100)
+                    phoneControl.setMediaVolumePercent(target)
+                    onStepProgress("Volume $target%")
+                    return "মিডিয়া ভলিউম $target% করেছি।"
+                }
+                "down" in lower || "কমাও" in lower || "কম" in lower -> {
+                    val target = (phoneControl.getMediaVolumePercent() - 20).coerceAtLeast(0)
+                    phoneControl.setMediaVolumePercent(target)
+                    onStepProgress("Volume $target%")
+                    return "মিডিয়া ভলিউম $target% করেছি।"
+                }
+            }
         }
 
-        if (lower == "volume down" || lower == "ভলিউম কমাও" || lower == "সাউন্ড কমাও") {
-            val next = (phoneControl.getMediaVolumePercent() - 20).coerceAtLeast(0)
-            phoneControl.setMediaVolumePercent(next)
-            onStepProgress("Volume $next%")
-            return "মিডিয়া ভলিউম $next% করেছি।"
+        if ("brightness" in lower || "ব্রাইটনেস" in lower) {
+            val pctMatch = Regex("""\b(\d{1,3})\b""").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val cur = phoneControl.getBrightnessPercent()
+            val target = when {
+                pctMatch != null -> pctMatch.coerceIn(5, 100)
+                "up" in lower || "বাড়াও" in lower || "বাড়াও" in lower -> (cur + 25).coerceAtMost(100)
+                "down" in lower || "কমাও" in lower -> (cur - 25).coerceAtLeast(10)
+                else -> null
+            }
+            if (target != null) {
+                val ok = phoneControl.setBrightnessPercent(target)
+                onStepProgress("Brightness $target%")
+                return if (ok) "ব্রাইটনেস $target% করেছি।" else "ব্রাইটনেস পরিবর্তনের জন্য Modify System Settings পারমিশন প্রয়োজন।"
+            }
         }
 
-        if (lower.startsWith("open ") && !lower.contains(" and ") && !lower.contains(" then ")) {
+        // 4. Direct App Launching ("open <app>" or "<app> খোলো/ওপেন করো")
+        if ((lower.startsWith("open ") || lower.startsWith("launch ")) && !lower.contains(" and ") && !lower.contains(" then ")) {
             val appQuery = cmd.substringAfter(" ", "").trim()
             if (appQuery.isNotBlank()) {
                 val ok = phoneControl.launchAppByNameOrPackage(appQuery)
                 onStepProgress("Open $appQuery")
-                return if (ok) "$appQuery চালু করেছি।" else "\"$appQuery\" অ্যাপটি ফোনে খুঁজে পাইনি।"
+                return if (ok) "$appQuery চালু করেছি।" else "ফোনে \"$appQuery\" অ্যাপটি খুঁজে পাইনি।"
             }
         }
 
@@ -569,7 +703,7 @@ class ArfinScreenActionEngine(
             if (appQuery.isNotBlank()) {
                 val ok = phoneControl.launchAppByNameOrPackage(appQuery)
                 onStepProgress("Open $appQuery")
-                return if (ok) "$appQuery চালু করেছি।" else "\"$appQuery\" অ্যাপটি খুঁজে পাইনি।"
+                return if (ok) "$appQuery চালু করেছি।" else "ফোনে \"$appQuery\" অ্যাপটি খুঁজে পাইনি।"
             }
         }
 

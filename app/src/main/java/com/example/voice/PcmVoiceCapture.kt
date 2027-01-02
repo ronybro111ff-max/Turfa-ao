@@ -53,9 +53,9 @@ class PcmVoiceCapture {
     @SuppressLint("MissingPermission")
     suspend fun captureUtterance(
         autoStopOnSilence: Boolean,
-        maxDurationMs: Long = if (autoStopOnSilence) 10_000L else 35_000L,
-        silenceWaitMs: Long = 6_000L,
-        endOfSpeechSilenceMs: Long = 720L,
+        maxDurationMs: Long = if (autoStopOnSilence) 18_000L else 35_000L,
+        silenceWaitMs: Long = 6_500L,
+        endOfSpeechSilenceMs: Long = 1_250L,
         onRmsNormalized: (Float) -> Unit,
         onSpeechStarted: () -> Unit
     ): PcmCaptureResult = withContext(Dispatchers.IO) {
